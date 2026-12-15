@@ -119,6 +119,17 @@ def make_config_dict(generator_config_yaml_dict):
       - 'odors'
       - 'randomize_presentation_order' (optional, defaults to True)
       - 'n_repeats' (optional, defaults to 1)
+      - 'co2_pin' (required iff an odor named 'CO2' is in 'odors')
+        - Should be specified in separate hardware config.
+
+      - 'compensate_co2_flow' (optional, defaults to True)
+        - If True, CO2 also takes a valve on one of the odor manifolds, which should
+          be left disconnected (a "dummy" valve, venting that manifold's flow), and
+          which is opened alongside `co2_pin`, so that total flow stays the same.
+        - If False, CO2 only uses `co2_pin`, and total flow will increase by the CO2
+          flow whenever CO2 is presented. CO2 then does not count towards odors
+          fitting on the manifolds, nor towards the `air_mix` limit of one component
+          per manifold.
 
     """
     data = generator_config_yaml_dict
@@ -140,11 +151,36 @@ def make_config_dict(generator_config_yaml_dict):
     # unique_odors will not include the air_mix entries, but odors_in_order will
     unique_odors, odors_in_order = common.get_odors(data)
 
+    compensate_co2_flow = data.get('compensate_co2_flow', True)
+    assert compensate_co2_flow in (True, False)
+
+    co2_odors = [o for o in odors_in_order if is_co2(o)]
+    co2_odor = None
+    if len(co2_odors) > 0:
+        if len(co2_odors) > 1:
+            # since we only have one 'co2_pin', and don't currently support varying MFC
+            # flows to get different CO2 concs (currently assuming log10_conc accurately
+            # reflects air dilution between manually entered CO2 flow and currently set
+            # odor + carrier flows.
+            raise NotImplementedError('can only specify CO2 once')
+        co2_odor = co2_odors[0]
+
+        assert 'co2_pin' in data, '`co2_pin: <int>` not specified in hardware YAML'
+        co2_pin = data['co2_pin']
+
+    def needs_manifold_pin(odor) -> bool:
+        # CO2 is delivered by its own valve (co2_pin), but still takes a pin on one of
+        # the manifolds when compensating flow (for the "dummy" valve)
+        return compensate_co2_flow or not is_co2(odor)
+
+    # odors to be assigned to pins (valves) on the odor manifolds
+    manifold_odors = [o for o in unique_odors if needs_manifold_pin(o)]
+
     # TODO want to add support for mixes without the components actually being
     # presented? (despite maybe needing to be in list here)
     have_air_mixes = any(common.is_air_mix(o) for o in odors_in_order)
 
-    n_odors = len(unique_odors)
+    n_odors = len(manifold_odors)
     if n_odors > len(available_valve_pins):
         if have_air_mixes:
             raise NotImplementedError('air_mix entries currently only supported if '
@@ -166,33 +202,35 @@ def make_config_dict(generator_config_yaml_dict):
         # TODO why did i impose this? i guess we might either get the same odor twice in
         # a recording? or if we are specifying it twice, it's probably because the
         # specific order or important? change error message to reflect that?
-        assert n_odors == len(odors_in_order), ('multiple blocks of one odor not '
-            'supported when n_odors > len(available_valve_pins)'
+        assert len(unique_odors) == len(odors_in_order), ('multiple blocks of one odor '
+            'not supported when n_odors > len(available_valve_pins)'
         )
         unique_odors = list(unique_odors)
         if randomly_split_odors_into_runs:
             random.shuffle(unique_odors)
 
-        i = 0
+        # filling each run's pins before starting the next (an uncompensated CO2 just
+        # goes in whichever run it falls in, as it doesn't take a pin)
+        odor_subsets = [[]]
+        n_subset_pins = 0
+        for o in unique_odors:
+            if needs_manifold_pin(o):
+                if n_subset_pins == len(available_valve_pins):
+                    odor_subsets.append([])
+                    n_subset_pins = 0
+
+                n_subset_pins += 1
+
+            odor_subsets[-1].append(o)
+
         generated_config_dicts = []
-        while True:
-            odor_subset = unique_odors[i:(i+len(available_valve_pins))]
-
-            # without this check, would currently get one final config with empty odors
-            if len(odor_subset) == 0:
-                assert len(generated_config_dicts) > 0
-                return generated_config_dicts
-
+        for odor_subset in odor_subsets:
             subset_input_config_dict = deepcopy(generator_config_yaml_dict)
             subset_input_config_dict['odors'] = odor_subset
 
-            generated_config_dict = make_config_dict(subset_input_config_dict)
-            generated_config_dicts.append(generated_config_dict)
+            generated_config_dicts.append(make_config_dict(subset_input_config_dict))
 
-            if len(odor_subset) < len(available_valve_pins):
-                return generated_config_dicts
-
-            i += len(available_valve_pins)
+        return generated_config_dicts
 
     fit_into_one_manifold_if_possible = data.get('fit_into_one_manifold_if_possible',
         True
@@ -215,9 +253,9 @@ def make_config_dict(generator_config_yaml_dict):
         ]
         del balance_pins
 
-        # even CO2 should count here (even though it's delivered by a separate valve,
-        # with its own dedicated pin), b/c we will still need the dummy valve to take up
-        # an odor slot
+        # even CO2 counts here if compensate_co2_flow=True (even though it's delivered
+        # by a separate valve, with its own dedicated pin), b/c we will still need the
+        # dummy valve to take up an odor slot
         groups_that_could_fit_all = [g for g in pin_groups if (len(g) >= n_odors)]
         if len(groups_that_could_fit_all) > 0:
             group_to_use = random.choice(groups_that_could_fit_all)
@@ -225,9 +263,11 @@ def make_config_dict(generator_config_yaml_dict):
             odor_pins = random.sample(sorted(group_to_use), n_odors)
 
     if have_air_mixes:
-        # each element of this should be a list of aliases
+        # each element of this should be a list of aliases (only for components that
+        # need a manifold pin, so excluding CO2 if compensate_co2_flow=False)
         air_mixes = [
-            o[common.air_mix_key] for o in odors_in_order if common.is_air_mix(o)
+            [a for a in o[common.air_mix_key] if needs_manifold_pin(alias2odor[a])]
+            for o in odors_in_order if common.is_air_mix(o)
         ]
         # validate_odors should have all ready checked these lists only refer to aliases
         # defined for another odor in the list
@@ -240,10 +280,10 @@ def make_config_dict(generator_config_yaml_dict):
     # mix, and we don't want to do that (b/c we don't want to rely on flow being divided
     # evenly between simultaneously open valves)
     #
-    # even CO2 should count here (even though it's delivered by a separate valve, with
-    # its own dedicated pin), b/c we will still need the dummy valve to take up an odor
-    # slot (and this will need to be the only non-balance valve actuated on that
-    # manifold, with current hardware strategy)
+    # even CO2 should count here if compensate_co2_flow=True (even though it's delivered
+    # by a separate valve, with its own dedicated pin), b/c we will still need the dummy
+    # valve to take up an odor slot (and this will need to be the only non-balance valve
+    # actuated on that manifold, with current hardware strategy)
     def mix_components_on_diff_manifolds(pins2odors) -> bool:
         for air_mix in air_mixes:
             component_pins = [get_pin_for_odor(pins2odors, alias) for alias in air_mix]
@@ -268,7 +308,7 @@ def make_config_dict(generator_config_yaml_dict):
             # The means of generating the random odor vial <-> pin (valve) mapping.
             curr_odor_pins = random.sample(available_valve_pins, n_odors)
 
-            pins2odors = {p: o for p, o in zip(curr_odor_pins, unique_odors)}
+            pins2odors = {p: o for p, o in zip(curr_odor_pins, manifold_odors)}
             if not have_air_mixes or mix_components_on_diff_manifolds(pins2odors):
                 odor_pins = curr_odor_pins
                 break
@@ -286,9 +326,12 @@ def make_config_dict(generator_config_yaml_dict):
         # TODO maybe still re-order (by making a new dict and adding in the order i
         # want), because sort_keys=True default also re-orders some other things i
         # don't want it to
-        pins2odors = {p: o for p, o in zip(odor_pins, unique_odors)}
+        pins2odors = {p: o for p, o in zip(odor_pins, manifold_odors)}
 
     assert pins2odors is not None
+
+    if co2_odor is not None and not compensate_co2_flow:
+        pins2odors[co2_pin] = co2_odor
 
     randomize_presentation_order_key = 'randomize_presentation_order'
     # TODO refactor to some bool parse fn in common/above?
@@ -381,30 +424,40 @@ def make_config_dict(generator_config_yaml_dict):
     # air mix entries will now already be list-of-ints in trial_pins
     trial_pinlists = [[p] if type(p) is int else p for p in trial_pins]
 
-    pinlist_at_each_trial = common.add_balance_pins(
-        trial_pinlists, pins2balances
-    )
+    if co2_odor is not None and not compensate_co2_flow:
+        # co2_pin has no balance, so we only add it back after adding balance pins
+        manifold_pinlists = [[p for p in pl if p != co2_pin] for pl in trial_pinlists]
+
+        if single_manifold and any(len(pl) == 0 for pl in manifold_pinlists):
+            # Otherwise, the firmware would also switch the global balance valve on
+            # CO2-only trials, dead-ending the manifold's flow (as no odor valve would
+            # be open to take it). Handling the balance explicitly instead, as in the
+            # multi-manifold case.
+            generated_config_dict[common.settings_key]['balance_pin'] = 0
+            pinlist_at_each_trial = [pl + [pins2balances[p] for p in pl]
+                for pl in manifold_pinlists
+            ]
+        else:
+            pinlist_at_each_trial = common.add_balance_pins(
+                manifold_pinlists, pins2balances
+            )
+
+        pinlist_at_each_trial = [pl + [co2_pin] if co2_pin in trial_pl else pl
+            for pl, trial_pl in zip(pinlist_at_each_trial, trial_pinlists)
+        ]
+    else:
+        pinlist_at_each_trial = common.add_balance_pins(
+            trial_pinlists, pins2balances
+        )
 
     # TODO test mixing-with-co2 w/ more odors than can fit on one manifold? (currently
     # fails w/ expected RuntimeError) (could only work for mixing with CO2, not for
     # mixing arbitrary combinations of odors. would require one dummy valve per
     # manifold.)
-    co2_odors = [o for o in odors_in_order if is_co2(o)]
-    if len(co2_odors) > 0:
-        if len(co2_odors) > 1:
-            # since we only have one 'co2_pin', and don't currently support varying MFC
-            # flows to get different CO2 concs (currently assuming log10_conc accurately
-            # reflects air dilution between manually entered CO2 flow and currently set
-            # odor + carrier flows.
-            raise NotImplementedError('can only specify CO2 once')
-        co2_odor = co2_odors[0]
-
+    if co2_odor is not None and compensate_co2_flow:
         curr_co2_pins = [p for p, o in pins2odors.items() if is_co2(o)]
         assert len(curr_co2_pins) == 1
         curr_co2_pin = curr_co2_pins[0]
-
-        assert 'co2_pin' in data, '`co2_pin: <int>` not specified in hardware YAML'
-        co2_pin = data['co2_pin']
 
         # aka "dummy" valve. should not be plugged (lest it cause pressure transients),
         # but should output either loose into box (which would be unlikely to be
