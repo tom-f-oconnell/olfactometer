@@ -24,6 +24,17 @@ Runs a few pulses of the specified pin, balanced as appropriate:
 olf-one-valve <pin>
 ```
 
+Opens each odor valve in turn, and reports how much pressure the odor flow controller
+needs to push flow through its line (filter, vial, tubing, and needle). Use to find
+kinked / blocked lines, or lines that would get uneven flow if opened together:
+```
+olf-line-pressures
+```
+Requires Alicat flow controllers in the hardware config, with pressure sensors on the
+outlet side of their valves (to check: pressure should rise if you pinch the outlet).
+Saves a CSV to the current directory. Opens valves for ~4s each, so will release odors.
+
+
 Re-runs the last stimulus program attempted:
 ```
 olf-retry

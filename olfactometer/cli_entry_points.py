@@ -8,7 +8,7 @@ import argparse
 
 import pyperclip
 
-from olfactometer import main, olf, config_io, util, _DEBUG
+from olfactometer import main, olf, config_io, util, line_pressure, _DEBUG
 from olfactometer.generators import common
 from olfactometer.upload import main as upload_main
 from olfactometer.upload import version_str as _version_str
@@ -369,6 +369,70 @@ def flush_cli():
     main(generated_config_dict, _skip_config_preprocess_check=True,
         pause_before_start=False, **kwargs
     )
+
+
+def line_pressure_cli():
+    parser = util.argparse_run_args(config_path=False)
+
+    util.add_argparse_repeat_arg(parser, default_n_repeats=1)
+
+    util.add_argparse_timing_args(parser, default_on_s=4.0, default_off_s=3.0)
+
+    parser.add_argument('-w', '--settle-secs', type=float, default=2.0, help='how many '
+        'seconds to wait after valves switch, before reading pressure (default: '
+        '%(default)s)'
+    )
+    parser.add_argument('-q', '--odor-flow', type=float, default=200.0, help='mL/min '
+        'through the one open line on each manifold (default: %(default)s)'
+    )
+    parser.add_argument('-t', '--total-flow', type=float, default=2000.0, help='mL/min '
+        'including carrier (default: %(default)s)'
+    )
+    parser.add_argument('-l', '--tolerance', type=float, default=5.0, help='lines with '
+        'pressure more than this percent from the median are marked high/low (default: '
+        '%(default)s)'
+    )
+    parser.add_argument('-i', '--pins', type=str, dest='cli_pins', help='if passed, '
+        'will only test these odor pins (comma separated), in order passed'
+    )
+
+    kwargs = util.parse_args(parser)
+
+    hardware_config = kwargs.pop('hardware_config')
+    on_s = kwargs.pop('on_secs')
+    off_s = kwargs.pop('off_secs')
+    settle_s = kwargs.pop('settle_secs')
+    n_repeats = kwargs.pop('n_repeats')
+    odor_flow = kwargs.pop('odor_flow')
+    total_flow = kwargs.pop('total_flow')
+    tolerance = kwargs.pop('tolerance')
+    cli_pins = kwargs.pop('cli_pins')
+
+    pins = None
+    if cli_pins is not None:
+        pins = [int(p) for p in cli_pins.split(',')]
+
+    hardware_dict = config_io.load_hardware_config(hardware_config)
+
+    config_dict, trials = line_pressure.make_config(hardware_dict, odor_flow=odor_flow,
+        total_flow=total_flow, on_s=on_s, off_s=off_s, n_repeats=n_repeats, pins=pins
+    )
+    recorder = line_pressure.PressureRecorder(hardware_dict, trials, on_s=on_s,
+        off_s=off_s, settle_s=settle_s
+    )
+
+    main(config_dict, on_poll=recorder, **kwargs)
+
+    rows = line_pressure.summarize(recorder, odor_flow, tolerance_percent=tolerance)
+    line_pressure.print_summary(rows, odor_flow)
+
+    if recorder.n_failed > 0:
+        print(f'\n{recorder.n_failed} flow controller readings failed')
+
+    print(f'\nWrote {line_pressure.write_csv(rows, odor_flow)}')
+
+    # After the table, so that it is not missed.
+    line_pressure.check_sensor_position(rows)
 
 
 def upload_cli():

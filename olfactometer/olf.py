@@ -432,13 +432,18 @@ baud_rate = None
 def run(config, port=None, fqbn=None, do_upload=False, timeout_s=2.0,
     pause_before_start=True, check_set_flows=False, allow_version_mismatch=False,
     ignore_ack=False, try_parse=False, speed_factor=None, verbose=False,
-    _first_run=True):
+    on_poll=None, _first_run=True):
     """Runs a single configuration file on the olfactometer.
 
     Args:
     config (str|dict|None): path to YAML or JSON file with settings
         defining the olfactometer behavior. If `None` is passed, the config is
         read from stdin.
+
+    on_poll (callable|None): called repeatedly (every ~0.1s, plus however long it takes)
+        during trials, with trial index, seconds since the start of that trial, and dict
+        of flow controller ID -> opened `alicat.FlowController` (`None` if config has no
+        flow setpoints). Not called if following hardware timing.
     """
     global curr_msg_num
     global baud_rate
@@ -622,6 +627,7 @@ def run(config, port=None, fqbn=None, do_upload=False, timeout_s=2.0,
     # Opening flow controllers and setting initial flows.
     # Want this to happen after Enter press for the same reason as below.
     flow_setpoints_sequence = None
+    mfc_id2flow_controller = None
     if flow.flow_setpoints_sequence_key in config_dict:
         try:
             mfc_id2flow_controller, are_flows_constant = flow.open_alicat_controllers(
@@ -796,6 +802,10 @@ def run(config, port=None, fqbn=None, do_upload=False, timeout_s=2.0,
 
                     last_trial_idx = trial_idx
                     seen_trial_indices.add(trial_idx)
+
+                if on_poll is not None and trial_idx is not None:
+                    trial_s = time.time() - start_time_s - trial_idx * one_trial_s
+                    on_poll(trial_idx, trial_s, mfc_id2flow_controller)
 
             readline_t0 = time.time()
 

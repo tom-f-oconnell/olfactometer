@@ -77,6 +77,7 @@ setup(
             'olf-test-valves=olfactometer:valve_test_cli',
             'olf-one-valve=olfactometer:one_valve_cli',
             'olf-flush=olfactometer:flush_cli',
+            'olf-line-pressures=olfactometer:line_pressure_cli',
 
             'olf-time=olfactometer:print_config_time_cli',
             'olf-pins2odors=olfactometer:show_pins2odors_cli',

@@ -336,7 +336,7 @@ def open_alicat_controllers(config_dict, _skip_read_check=False, verbose=False):
         for address in mfc_id_set:
             last_port = None
             if last_address2port is not None:
-                last_port = last_address2port[address]
+                last_port = last_address2port.get(address)
 
             try:
                 port = find_port_for_controller_address(address,
@@ -358,7 +358,7 @@ def open_alicat_controllers(config_dict, _skip_read_check=False, verbose=False):
         last_port = None
         # TODO rename to address2last_port (and elsewhere)?
         if id_type == 'address' and last_address2port is not None:
-            last_port = last_address2port[mfc_id]
+            last_port = last_address2port.get(mfc_id)
 
         print(f'- {mfc_id} ...', end='', flush=True)
 
@@ -540,6 +540,41 @@ def restore_initial_setpoints(mfc_id2flow_controller, verbose=False):
             print(f'- {mfc_id}: {initial_setpoint:.1f} mL/min')
 
         c.set_flow_rate(initial_setpoint)
+
+
+def get_pins2mfc_ids(hardware_dict):
+    """Returns dict of int pin -> str ID of flow controller supplying its manifold.
+
+    Includes both odor and balance pins.
+
+    Raises FlowHardwareNotConfigured if a manifold does not have exactly one flow
+    controller ID (address or port).
+    """
+    _, pins2balances, is_single_manifold = common.get_available_pins(hardware_dict)
+
+    if is_single_manifold:
+        balances2prefixes = {hardware_dict['balance_pin']: 'odor_flow_controller_'}
+    else:
+        balances2prefixes = {
+            hardware_dict[f'group{n}_balance_pin']: f'group{n}_flow_controller_'
+            for n in (1, 2)
+        }
+
+    pins2mfc_ids = dict()
+    for balance_pin, prefix in balances2prefixes.items():
+        mfc_ids = [hardware_dict[f'{prefix}{id_type}'] for id_type in
+            ('address', 'port') if f'{prefix}{id_type}' in hardware_dict
+        ]
+        if len(mfc_ids) != 1:
+            raise FlowHardwareNotConfigured('hardware config must have exactly one of '
+                f'{prefix}[address|port]'
+            )
+        pins2mfc_ids[balance_pin] = mfc_ids[0]
+
+    for pin, balance_pin in pins2balances.items():
+        pins2mfc_ids[pin] = pins2mfc_ids[balance_pin]
+
+    return pins2mfc_ids
 
 
 total_flow_key = 'total_flow_ml_per_min'
