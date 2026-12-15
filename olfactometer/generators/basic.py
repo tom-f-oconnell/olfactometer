@@ -221,7 +221,8 @@ def make_config_dict(generator_config_yaml_dict):
         groups_that_could_fit_all = [g for g in pin_groups if (len(g) >= n_odors)]
         if len(groups_that_could_fit_all) > 0:
             group_to_use = random.choice(groups_that_could_fit_all)
-            odor_pins = random.sample(group_to_use, n_odors)
+            # (random.sample no longer accepts sets, as of Python 3.11)
+            odor_pins = random.sample(sorted(group_to_use), n_odors)
 
     if have_air_mixes:
         # each element of this should be a list of aliases
