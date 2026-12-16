@@ -2,7 +2,6 @@
 import os
 from os.path import split, join
 import time
-import subprocess
 import warnings
 from datetime import timedelta
 import math
@@ -21,27 +20,6 @@ import appdirs
 
 from olfactometer import IN_DOCKER, THIS_PACKAGE_DIR, _DEBUG
 from olfactometer.config_io import DEFAULT_HARDWARE_ENVVAR, HARDWARE_DIR_ENVVAR
-
-
-# TODO rename from 'outputs' to 'python' or something, if this isn't also generating C
-# side of things
-def generate_protobuf_outputs():
-    # TODO maybe only do this if installed editable / not installed and being
-    # used from within source tree? (would probably have to be a way to include
-    # build in setup.py... and not sure there is)
-    # TODO only do this if proto_file has changed since the python outputs have
-    # TODO TODO wait, why doesn't this need to use the nanopdb_generator, or
-    # otherwise reference that? doesn't it need to be symmetric w/ firmware
-    # definitions generated via nanopb?
-    proto_file = join(THIS_PACKAGE_DIR, 'olf.proto')
-    proto_path, _ = split(proto_file)
-    p = subprocess.Popen(['protoc', f'--python_out={THIS_PACKAGE_DIR}',
-        f'--proto_path={proto_path}', proto_file
-    ])
-    p.communicate()
-    failure = bool(p.returncode)
-    if failure:
-        raise RuntimeError(f'generating python code from {proto_file} failed')
 
 
 def in_windows():

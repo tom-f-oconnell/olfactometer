@@ -20,7 +20,7 @@ import yaml
 from google.protobuf.internal.encoder import _VarintBytes
 from readchar import readkey, key
 
-from olfactometer import config_io, util, upload, validation, flow
+from olfactometer import config_io, util, upload, validation, flow, pressure
 from olfactometer.generators import common, basic, pair_concentration_grid
 from olfactometer import IN_DOCKER, _DEBUG
 
@@ -432,7 +432,7 @@ baud_rate = None
 def run(config, port=None, fqbn=None, do_upload=False, timeout_s=2.0,
     pause_before_start=True, check_set_flows=False, allow_version_mismatch=False,
     ignore_ack=False, try_parse=False, speed_factor=None, verbose=False,
-    on_poll=None, _first_run=True):
+    on_poll=None, on_pressure=None, check_pressure=False, _first_run=True):
     """Runs a single configuration file on the olfactometer.
 
     Args:
@@ -444,6 +444,12 @@ def run(config, port=None, fqbn=None, do_upload=False, timeout_s=2.0,
         during trials, with trial index, seconds since the start of that trial, and dict
         of flow controller ID -> opened `alicat.FlowController` (`None` if config has no
         flow setpoints). Not called if following hardware timing.
+
+    on_pressure (callable|None): called with each `pressure.Reading` from the firmware,
+        if hardware config has an analog pressure sensor
+
+    check_pressure (bool): whether to warn about odor lines that seem blocked or
+        disconnected, if config has what is needed (see `pressure.PressureMonitor`)
     """
     global curr_msg_num
     global baud_rate
@@ -671,6 +677,18 @@ def run(config, port=None, fqbn=None, do_upload=False, timeout_s=2.0,
     n_trials = util.number_of_trials(all_required_data)
     one_trial_s = util.seconds_per_trial(all_required_data)
 
+    sensor = config_dict.get(pressure.sensor_key, dict())
+    pressure_monitor = None
+    if (check_pressure and not settings.follow_hardware_timing and
+        pressure.PressureMonitor.is_supported(config_dict)):
+
+        pressure_monitor = pressure.PressureMonitor(config_dict,
+            [util.get_trial_pins(pin_sequence, i) for i in range(n_trials)],
+            pre_pulse_s=settings.timing.pre_pulse_us / 1e6,
+            pulse_s=settings.timing.pulse_us / 1e6,
+            use_flow_controllers=mfc_id2flow_controller is not None
+        )
+
     # TODO TODO define some class that has its own context manager that maybe
     # essentially wraps the Serial one? (just so people don't need that much
     # boilerplate, including explicit calls to pyserial, when using this in
@@ -734,6 +752,7 @@ def run(config, port=None, fqbn=None, do_upload=False, timeout_s=2.0,
         start_time_s = time.time()
 
         readline_times = []
+        partial_line = b''
 
         while True:
             if not settings.follow_hardware_timing:
@@ -807,6 +826,10 @@ def run(config, port=None, fqbn=None, do_upload=False, timeout_s=2.0,
                     trial_s = time.time() - start_time_s - trial_idx * one_trial_s
                     on_poll(trial_idx, trial_s, mfc_id2flow_controller)
 
+                if pressure_monitor is not None and trial_idx is not None:
+                    trial_s = time.time() - start_time_s - trial_idx * one_trial_s
+                    pressure_monitor.poll(trial_idx, trial_s, mfc_id2flow_controller)
+
             readline_t0 = time.time()
 
             line = ser.readline()
@@ -815,9 +838,30 @@ def run(config, port=None, fqbn=None, do_upload=False, timeout_s=2.0,
             readline_s = readline_t1 - readline_t0
             readline_times.append(readline_s)
 
+            # If it timed out partway through a line, the rest comes in the next call
+            # (except perhaps for the last line, since the Arduino resets right after).
+            line = partial_line + line
+            partial_line = b''
+            if (len(line) > 0 and not line.endswith(b'\n') and
+                line.strip() != b'Finished'):
+                partial_line = line
+                continue
+
             if len(line) > 0:
                 try:
                     line = line.decode()
+
+                    if line.startswith(pressure.LINE_PREFIX):
+                        reading = pressure.parse_line(line,
+                            sensor.get('max_psi', pressure.DEFAULT_MAX_PSI)
+                        )
+                        if reading is not None:
+                            if on_pressure is not None:
+                                on_pressure(reading)
+                            if pressure_monitor is not None:
+                                pressure_monitor.add_sensor_reading(reading)
+                        continue
+
                     # still letting arduino do printing in this case for now,
                     # cause way i'm doing it in !follow_hardware_timing case
                     # relies on the known timing info.
@@ -842,6 +886,9 @@ def run(config, port=None, fqbn=None, do_upload=False, timeout_s=2.0,
                 except ValueError as e:
                     print(e)
                     print(line)
+
+        if pressure_monitor is not None:
+            pressure_monitor.print_summary()
 
         max_readline_s = max(readline_times)
         # Were all right around 0.1s last I measured

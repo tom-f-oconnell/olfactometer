@@ -59,6 +59,12 @@ message Settings {
     // equivalent of ITI in Remy's arduino script, for periods where this is
     // also low betweeen blocks / trials
     uint32 recording_indicator_pin = 6;
+    // Analog input with a pressure sensor (0 = disabled). If set, the mean after each
+    // time valves switch is printed. Not supported w/ follow_hardware_timing or pulse
+    // trains.
+    uint32 pressure_pin = 7;
+    // How long to wait after valves switch, before starting to average pressure.
+    uint32 pressure_settle_us = 8;
     // TODO TODO TODO also implement a mirror pin (though for now, just going to
     // always have the flipper mirror allowing light through)
 }

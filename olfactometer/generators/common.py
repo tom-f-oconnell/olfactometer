@@ -4,7 +4,7 @@ Utility functions shared by one or more config generators.
 
 from typing import Dict, Optional, Tuple, List
 
-from olfactometer import validation
+from olfactometer import validation, pressure
 from olfactometer.olf import ConfigDict
 
 
@@ -102,7 +102,8 @@ _rec = 'recording_indicator_pin'
 # These keys should all be top-level in config that is intended to be
 # preprocessed.
 hardware_specific_keys = (
-    single_manifold_specific_keys + two_manifold_specific_keys + [_top, _rec]
+    single_manifold_specific_keys + two_manifold_specific_keys + [_top, _rec] +
+    [pressure.sensor_pin_key, pressure.sensor_max_psi_key]
 )
 
 # TODO move to validation.py?
@@ -134,7 +135,7 @@ def parse_common_settings(data, generated_config_dict=None):
     - 'pulse_s'
     - 'post_pulse_s'
 
-    If present, will also handle 'pulse_train_[on|off]_s'
+    If present, will also handle 'pulse_train_[on|off]_s' and 'pressure_sensor_pin'
 
     Returns the modified / created generated_config_dict. Creates if not passed.
     """
@@ -154,6 +155,8 @@ def parse_common_settings(data, generated_config_dict=None):
     # The firmware should treat 0 as disabling a pin set as such.
     settings_dict[_top] = data[_top] if _top in data else 0
     settings_dict[_rec] = data[_rec] if _rec in data else 0
+
+    pressure.add_sensor_settings(data, generated_config_dict)
 
     # TODO maybe also handle balance_pin here, though might make it more messy
     # since the determination of whether to use the single / double manifold

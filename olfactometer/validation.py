@@ -7,7 +7,7 @@ import warnings
 
 from google.protobuf import pyext
 
-from olfactometer import THIS_PACKAGE_DIR, _DEBUG
+from olfactometer import THIS_PACKAGE_DIR, _DEBUG, pressure
 from olfactometer.flow import flow_setpoints_sequence_key
 
 
@@ -75,6 +75,9 @@ def validate_settings(settings, **kwargs):
 
     if settings.recording_indicator_pin != 0:
         validate_pin(settings.recording_indicator_pin)
+
+    if settings.pressure_pin != 0:
+        pressure.parse_analog_pin(settings.pressure_pin)
 
     if settings.WhichOneof('control') == 'follow_hardware_timing':
         if not settings.follow_hardware_timing:

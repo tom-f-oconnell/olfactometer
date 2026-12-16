@@ -31,7 +31,8 @@ kinked / blocked lines, or lines that would get uneven flow if opened together:
 olf-line-pressures
 ```
 Requires Alicat flow controllers in the hardware config, with pressure sensors on the
-outlet side of their valves (to check: pressure should rise if you pinch the outlet).
+outlet side of their valves (to check: pressure should rise if you pinch the outlet). If
+they are not, a [pressure sensor](#pressure-sensor) on the Arduino can be used instead.
 Saves a CSV to the current directory. Opens valves for ~4s each, so will release odors.
 
 
@@ -66,6 +67,42 @@ Prints the last stimulus program attempted, and copies its path to your clipboar
 ```
 olf-lastrun
 ```
+
+### Checking for blocked / disconnected lines
+
+While running a stimulus program, `olf` warns if an odor line takes unusual pressure
+compared to the others, such as if it is blocked, or no vial is connected. It prints a
+warning as soon as it can tell (after 4 different lines have been used), and a summary
+at the end. It needs a config generated with flow controllers, or a pressure sensor.
+
+Costs one reading from each odor flow controller per trial (and almost nothing w/ a
+pressure sensor, which the Arduino averages itself). Pass `--no-pressure-check` to turn
+it off. Trials with several valves open on one manifold are not checked.
+
+If a back-pressure regulator holds the manifold at a constant pressure, pressure hardly
+depends on the lines, so this can not be relied on.
+
+
+### Pressure sensor
+
+`olf`, `olf-line-pressures`, and `olf-match-orifices` can use an analog sensor on a
+manifold instead of the pressures from flow controllers. It must output 0.5-4.5V from a
+5V supply (like the SSI P51-15-G-UB-I36-4.5V). Only single manifold configs are supported.
+
+1. Connect its supply to 5V and GND on the Arduino, and its output to an analog input
+   (for the P51: red, black, and white, respectively).
+2. Add to the hardware config:
+   ```
+   pressure_sensor_pin: A0
+   # PSI at full scale (default: 15)
+   #pressure_sensor_max_psi: 15
+   ```
+3. Upload the new firmware, by adding `-u` to the next command you run.
+
+To use flow controller pressures regardless in the latter two commands, pass
+`--pressure-source alicat`. The sensor is not used with pulse trains, or if following
+hardware timing.
+
 
 ### Supported microcontrollers
 

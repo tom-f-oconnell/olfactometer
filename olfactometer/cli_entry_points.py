@@ -29,6 +29,11 @@ def main_cli(config_path=None):
         'debugging experiments involving flow controllers. does NOT check '
         'ACHIEVED flow rates.'
     )
+    parser.add_argument('--no-pressure-check', action='store_false',
+        dest='check_pressure', help='do not warn about odor lines that seem blocked or '
+        'disconnected. by default, this is checked using the pressure sensor, or one '
+        'reading from each odor flow controller per trial.'
+    )
 
     if _DEBUG:
         parser.add_argument('-t', '--try-parse', action='store_true', default=False,
@@ -373,6 +378,15 @@ def flush_cli():
     )
 
 
+# Not an entry point. Shared by the two below.
+def add_pressure_source_arg(parser):
+    parser.add_argument('--pressure-source', choices=('auto', 'sensor', 'alicat'),
+        default='auto', help="where to read pressure: analog sensor on the Arduino "
+        "('sensor'), or odor flow controllers ('alicat'). default is the sensor, if "
+        'hardware config has pressure_sensor_pin'
+    )
+
+
 def line_pressure_cli():
     parser = util.argparse_run_args(config_path=False)
 
@@ -398,8 +412,11 @@ def line_pressure_cli():
         'will only test these odor pins (comma separated), in order passed'
     )
 
+    add_pressure_source_arg(parser)
+
     kwargs = util.parse_args(parser)
 
+    source = kwargs.pop('pressure_source')
     hardware_config = kwargs.pop('hardware_config')
     on_s = kwargs.pop('on_secs')
     off_s = kwargs.pop('off_secs')
@@ -415,15 +432,19 @@ def line_pressure_cli():
         pins = [int(p) for p in cli_pins.split(',')]
 
     hardware_dict = config_io.load_hardware_config(hardware_config)
+    sensor = line_pressure.use_sensor(source, hardware_dict)
 
     config_dict, trials = line_pressure.make_config(hardware_dict, odor_flow=odor_flow,
-        total_flow=total_flow, on_s=on_s, off_s=off_s, n_repeats=n_repeats, pins=pins
+        total_flow=total_flow, on_s=on_s, off_s=off_s, n_repeats=n_repeats, pins=pins,
+        settle_s=settle_s
     )
     recorder = line_pressure.PressureRecorder(hardware_dict, trials, on_s=on_s,
-        off_s=off_s, settle_s=settle_s
+        off_s=off_s, settle_s=settle_s, sensor=sensor
     )
 
-    main(config_dict, on_poll=recorder, **kwargs)
+    main(config_dict, on_poll=recorder, on_pressure=recorder.add_sensor_reading,
+        **kwargs
+    )
 
     rows = line_pressure.summarize(recorder, odor_flow, tolerance_percent=tolerance)
     line_pressure.print_summary(rows, odor_flow)
@@ -434,7 +455,8 @@ def line_pressure_cli():
     print(f'\nWrote {line_pressure.write_csv(rows, odor_flow)}')
 
     # After the table, so that it is not missed.
-    line_pressure.check_sensor_position(rows)
+    if not sensor:
+        line_pressure.check_sensor_position(rows)
 
 
 def match_orifices_cli():
@@ -470,8 +492,11 @@ def match_orifices_cli():
         'including carrier (default: %(default)s)'
     )
 
+    add_pressure_source_arg(parser)
+
     kwargs = util.parse_args(parser)
 
+    source = kwargs.pop('pressure_source')
     hardware_config = kwargs.pop('hardware_config')
     on_s = kwargs.pop('on_secs')
     off_s = kwargs.pop('off_secs')
@@ -484,6 +509,7 @@ def match_orifices_cli():
     total_flow = kwargs.pop('total_flow')
 
     hardware_dict = config_io.load_hardware_config(hardware_config)
+    sensor = line_pressure.use_sensor(source, hardware_dict)
     if groups is None:
         groups = [len(common.get_available_pins(hardware_dict)[0])]
 
@@ -509,17 +535,20 @@ def match_orifices_cli():
 
         config_dict, trials = line_pressure.make_config(hardware_dict,
             odor_flow=odor_flow, total_flow=total_flow, on_s=on_s, off_s=off_s,
-            pins=list(load)
+            pins=list(load), settle_s=settle_s
         )
         recorder = line_pressure.PressureRecorder(hardware_dict, trials, on_s=on_s,
-            off_s=off_s, settle_s=settle_s
+            off_s=off_s, settle_s=settle_s, sensor=sensor
         )
-        main(config_dict, on_poll=recorder, **kwargs)
+        main(config_dict, on_poll=recorder, on_pressure=recorder.add_sensor_reading,
+            **kwargs
+        )
         # No need to upload again for other loads.
         kwargs['do_upload'] = False
 
         rows = line_pressure.summarize(recorder, odor_flow)
-        line_pressure.check_sensor_position(rows)
+        if not sensor:
+            line_pressure.check_sensor_position(rows)
 
         measurements.update(match_orifices.load_measurements(rows, load, odor_flow))
         match_orifices.write_csv(csv_path, measurements)

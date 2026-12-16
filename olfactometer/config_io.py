@@ -18,8 +18,8 @@ import yaml
 from olfactometer import util, IN_DOCKER
 from olfactometer.generators.common import validate_hardware_dict
 
-# NOTE: this import must come after `util.generate_protobuf_outputs` call, which
-# is currently ensured by happening on first module import (via __init__.py)
+# NOTE: this import must come after `protobuf_outputs.generate_protobuf_outputs` call,
+# which is currently ensured by happening on first module import (via __init__.py)
 # TODO is pb2 suffix indication i'm not using the version i want?
 # syntax was version 3, and the generated code seems to acknowledge that...
 from olfactometer import olf_pb2

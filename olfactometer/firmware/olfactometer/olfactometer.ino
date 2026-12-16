@@ -191,6 +191,9 @@ uint8_t timing_output_pin = 0;
 
 uint8_t recording_indicator_pin = 0;
 
+// Analog input. Only read, so not among the reserved (digital) pins below.
+uint8_t pressure_pin = 0;
+
 
 // TODO TODO also add an optional pin to signal the pin thats getting switched
 // (as before)
@@ -333,6 +336,54 @@ inline void busy_wait_us(unsigned long interval_us) {
     last_change_us = micros();
 }
 
+// Enough to print a line of pressure data (<50 characters, at ~87us each), so that
+// valve timing is always left to a final `busy_wait_us` call.
+const unsigned long PRESSURE_MARGIN_US = 10000;
+
+// Like `busy_wait_us` (which still handles the end of the interval), but if a pressure
+// sensor is configured, also averages it and prints the result:
+// "pressure: <trial> <1=during pulse, 0=after> <mean> <min> <max> <number of samples>"
+void busy_wait_us_and_measure_pressure(unsigned long interval_us, uint16_t trial,
+    bool is_pulse) {
+
+    if (pressure_pin && interval_us > PRESSURE_MARGIN_US) {
+        unsigned long stop_us = interval_us - PRESSURE_MARGIN_US;
+        unsigned long settle_us = settings.pressure_settle_us;
+        unsigned long elapsed_us;
+        // At <= 1 sample per ms, can not overflow within the range of micros().
+        unsigned long sum = 0;
+        unsigned long n = 0;
+        uint16_t lowest = 1023;
+        uint16_t highest = 0;
+
+        while ((elapsed_us = micros() - last_change_us) < stop_us) {
+            if (elapsed_us < settle_us) {
+                continue;
+            }
+            uint16_t x = analogRead(pressure_pin);
+            sum += x;
+            n++;
+            lowest = min(lowest, x);
+            highest = max(highest, x);
+            delayMicroseconds(900);
+        }
+
+        if (n > 0) {
+            Serial.print("pressure: ");
+            Serial.print(trial);
+            Serial.print(is_pulse ? " 1 " : " 0 ");
+            Serial.print((float) sum / n);
+            Serial.print(" ");
+            Serial.print(lowest);
+            Serial.print(" ");
+            Serial.print(highest);
+            Serial.print(" ");
+            Serial.println(n);
+        }
+    }
+    busy_wait_us(interval_us);
+}
+
 // TODO TODO compare timing accuracy with w/o some interrupt based
 // implementation (would timer interrupts really help? when?)
 void run_sequence() {
@@ -388,11 +439,15 @@ void run_sequence() {
             }
         } else {
             digital_write_pin_group_balance_and_timing(&group, HIGH);
-            busy_wait_us(pulse_us);
+            busy_wait_us_and_measure_pressure(pulse_us, i + 1, true);
             digital_write_pin_group_balance_and_timing(&group, LOW);
         }
 
-        busy_wait_us(post_pulse_us);
+        if (using_pulse_train) {
+            busy_wait_us(post_pulse_us);
+        } else {
+            busy_wait_us_and_measure_pressure(post_pulse_us, i + 1, false);
+        }
     }
 
     // TODO maybe sure this is on a pin that bootloader doesn't send high
@@ -470,6 +525,7 @@ void setup() {
     balance_pin = settings.balance_pin;
     timing_output_pin = settings.timing_output_pin;
     recording_indicator_pin = settings.recording_indicator_pin;
+    pressure_pin = settings.pressure_pin;
 
     if (settings.which_control == Settings_follow_hardware_timing_tag) {
         follow_hardware_timing = settings.control.follow_hardware_timing;

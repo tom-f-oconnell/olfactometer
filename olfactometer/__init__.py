@@ -18,7 +18,7 @@ assert os.path.exists(THIS_PACKAGE_DIR), \
 # (probably need to put it in some findable location using setuptools...)
 # (i'm just going to try 'python -m <...>' syntax for running scripts for now)
 
-from .util import generate_protobuf_outputs
+from .protobuf_outputs import generate_protobuf_outputs
 
 # The build process handles this in the Docker case. If the code would changes
 # (which can only happen through a build) it would trigger protoc compilation as
@@ -29,6 +29,8 @@ if not IN_DOCKER:
 # Because we don't want to expose these under `olfactometer` package.
 del os, generate_protobuf_outputs
 
+# Must be before config_io, since they import each other.
+from . import util
 from .config_io import load
 from .olf import write_message, main
 from .cli_entry_points import *

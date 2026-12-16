@@ -32,6 +32,8 @@ class FlowHardwareNotFound(IOError):
 
 require_flow_controllers_key = 'require_flow_controllers'
 flow_setpoints_sequence_key = 'flow_setpoints_sequence'
+# Saved in generated configs, so pressures can be checked when running them.
+odor_pins2mfc_ids_key = 'odor_pins2mfc_ids'
 
 # TODO specify whether they should be integer or str (former i think?)
 #
@@ -677,6 +679,10 @@ def generate_flow_setpoint_sequence(input_config_dict, hardware_dict, generated_
     assert _using_addresses is not None
     id_type = 'address' if _using_addresses else 'port'
 
+    available_pins, _, _ = common.get_available_pins(hardware_dict)
+    pins2mfc_ids = get_pins2mfc_ids(hardware_dict)
+    odor_pins2mfc_ids = {p: pins2mfc_ids[p] for p in available_pins}
+
     def _n_trials(config_dict):
         return len(config_dict['pin_sequence']['pin_groups'])
 
@@ -697,6 +703,7 @@ def generate_flow_setpoint_sequence(input_config_dict, hardware_dict, generated_
         if safe_usb_ids_key in hardware_dict:
             config_dict[safe_usb_ids_key] = hardware_dict[safe_usb_ids_key]
 
+        config_dict[odor_pins2mfc_ids_key] = odor_pins2mfc_ids
         config_dict[flow_setpoints_sequence_key] = flow_setpoints_sequence
         return config_dict
 
