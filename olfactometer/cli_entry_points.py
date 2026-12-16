@@ -8,7 +8,9 @@ import argparse
 
 import pyperclip
 
-from olfactometer import main, olf, config_io, util, line_pressure, _DEBUG
+from olfactometer import (main, olf, config_io, util, line_pressure, match_orifices,
+    _DEBUG
+)
 from olfactometer.generators import common
 from olfactometer.upload import main as upload_main
 from olfactometer.upload import version_str as _version_str
@@ -433,6 +435,99 @@ def line_pressure_cli():
 
     # After the table, so that it is not missed.
     line_pressure.check_sensor_position(rows)
+
+
+def match_orifices_cli():
+    parser = util.argparse_run_args(config_path=False)
+
+    # Pressure takes several seconds to settle w/ these small orifices (~5s time constant
+    # for M-5, w/ ~15mL of manifold and tubing). What is left after settle_s makes all
+    # orifices look slightly closer to the reference, but keeps their order.
+    util.add_argparse_timing_args(parser, default_on_s=18.0, default_off_s=18.0)
+
+    parser.add_argument('n_orifices', type=int, help='how many orifices there are to '
+        'measure, numbered from 1. orifice 1 stays on the balance valve'
+    )
+    parser.add_argument('-g', '--groups', type=match_orifices.parse_ints, help='how '
+        'many matched orifices are needed. can be comma separated (e.g. 17,11), for '
+        'groups that do not need to match each other (default: number of odor valves)'
+    )
+    parser.add_argument('-c', '--csv', default='orifices.csv', help='measurements are '
+        'saved here, and orifices already in it are not measured again (default: '
+        '%(default)s)'
+    )
+    parser.add_argument('-m', '--remeasure', type=match_orifices.parse_ints,
+        default=[], help='orifices to measure again (e.g. 3,7,12-15)'
+    )
+    parser.add_argument('-w', '--settle-secs', type=float, default=14.0, help='how '
+        'many seconds to wait after valves switch, before reading pressure (default: '
+        '%(default)s)'
+    )
+    parser.add_argument('-q', '--odor-flow', type=float, default=200.0, help='mL/min '
+        'through each orifice (default: %(default)s)'
+    )
+    parser.add_argument('-t', '--total-flow', type=float, default=2000.0, help='mL/min '
+        'including carrier (default: %(default)s)'
+    )
+
+    kwargs = util.parse_args(parser)
+
+    hardware_config = kwargs.pop('hardware_config')
+    on_s = kwargs.pop('on_secs')
+    off_s = kwargs.pop('off_secs')
+    settle_s = kwargs.pop('settle_secs')
+    n_orifices = kwargs.pop('n_orifices')
+    groups = kwargs.pop('groups')
+    csv_path = kwargs.pop('csv')
+    remeasure = kwargs.pop('remeasure')
+    odor_flow = kwargs.pop('odor_flow')
+    total_flow = kwargs.pop('total_flow')
+
+    hardware_dict = config_io.load_hardware_config(hardware_config)
+    if groups is None:
+        groups = [len(common.get_available_pins(hardware_dict)[0])]
+
+    if sum(groups) > n_orifices or min(groups) < 1:
+        parser.error(f'can not pick groups of {groups} from {n_orifices} orifices')
+
+    if not set(remeasure) <= set(range(1, n_orifices + 1)):
+        parser.error(f'--remeasure must be between 1 and {n_orifices}')
+
+    if match_orifices.REFERENCE in remeasure:
+        parser.error('orifice 1 is measured with every load, and can not be remeasured')
+
+    measurements = match_orifices.read_csv(csv_path)
+    if any(m['odor_flow_setpoint'] != odor_flow for m in measurements.values()):
+        parser.error(f'{csv_path} has measurements at another flow. use another --csv')
+
+    pins, balance_pin = match_orifices.get_manifold(hardware_dict)
+    loads = match_orifices.plan_loads([n for n in range(1, n_orifices + 1)
+        if n not in measurements or measurements[n]['problem'] or n in remeasure], pins
+    )
+    for i, load in enumerate(loads):
+        match_orifices.print_load(load, balance_pin, f'Load {i + 1} of {len(loads)}')
+
+        config_dict, trials = line_pressure.make_config(hardware_dict,
+            odor_flow=odor_flow, total_flow=total_flow, on_s=on_s, off_s=off_s,
+            pins=list(load)
+        )
+        recorder = line_pressure.PressureRecorder(hardware_dict, trials, on_s=on_s,
+            off_s=off_s, settle_s=settle_s
+        )
+        main(config_dict, on_poll=recorder, **kwargs)
+        # No need to upload again for other loads.
+        kwargs['do_upload'] = False
+
+        rows = line_pressure.summarize(recorder, odor_flow)
+        line_pressure.check_sensor_position(rows)
+
+        measurements.update(match_orifices.load_measurements(rows, load, odor_flow))
+        match_orifices.write_csv(csv_path, measurements)
+        print(f'\nSaved to {csv_path}. Keep orifices labelled with their numbers.')
+
+    match_orifices.print_results(
+        {n: m for n, m in measurements.items() if n <= n_orifices}, groups
+    )
 
 
 def upload_cli():

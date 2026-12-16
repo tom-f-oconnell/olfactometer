@@ -35,6 +35,28 @@ outlet side of their valves (to check: pressure should rise if you pinch the out
 Saves a CSV to the current directory. Opens valves for ~4s each, so will release odors.
 
 
+Measures flow restricting orifices that screw into the valve manifold (like the 10-32 to
+barb ones used in
+[mixing-olfactometer](https://github.com/tom-f-oconnell/mixing-olfactometer)), and picks
+the ones that match best. For example, to find the best 17 of 50:
+```
+olf-match-orifices 50 -g 17
+```
+1. Number the orifices (e.g. in an egg carton). Disconnect all tubing from the valve
+   outlets. The manifold must only be fed by the odor flow controller, and have its far
+   end plugged (no back-pressure regulator). Keep the tubing to it short, as pressure
+   settles faster with less volume.
+2. Screw orifice 1 into the outlet of the normally open (balance) valve, where it stays.
+   Leave that valve plugged in.
+3. Run the command, and screw in the orifices it lists for each load. Each takes about
+   36s to measure. If interrupted, run it again to continue with those not yet measured.
+
+This needs the same flow controllers as `olf-line-pressures`. M-5 orifices take about 8
+PSI at the default 200 mL/min, so the flow controller needs a supply well above that.
+Measurements are saved to `orifices.csv`. Pass `-m 3,7` to measure some again, or
+`-g 17,11` for two groups that do not need to match each other.
+
+
 Re-runs the last stimulus program attempted:
 ```
 olf-retry

@@ -225,7 +225,9 @@ def open_alicat_controller(mfc_id=None, *, port=None, address=None, id_type=None
         # sending setpoints. again, https://github.com/numat/alicat/issues/14
         # may be relevant.
 
-        _mfc_id2initial_get_output[mfc_id] = data
+        # Not overwriting, so that if several configs are run, what gets restored at exit
+        # is from before the first of them.
+        _mfc_id2initial_get_output.setdefault(mfc_id, data)
 
     return c
 
