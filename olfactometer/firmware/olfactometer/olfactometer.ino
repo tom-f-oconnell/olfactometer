@@ -384,6 +384,50 @@ void busy_wait_us_and_measure_pressure(unsigned long interval_us, uint16_t trial
     busy_wait_us(interval_us);
 }
 
+const unsigned long TRACE_INTERVAL_US = 1000;
+const uint8_t TRACE_LINE_SAMPLES = 32;
+
+// Like `busy_wait_us`, but also prints the pressure sensor value every
+// TRACE_INTERVAL_US, in lines with up to TRACE_LINE_SAMPLES of them:
+// "trace: <trial> <phase> <index of first sample> <samples> <number of samples>"
+//
+// phase is 0 before the pulse, 1 during it, and 2 after it. Index * TRACE_INTERVAL_US is
+// the time since the start of the phase. Each sample is two characters, with 5 bits
+// each (added to '0'), to not fill the serial buffer (as then prints would block).
+void busy_wait_us_and_trace_pressure(unsigned long interval_us, uint16_t trial,
+    uint8_t phase) {
+
+    // Not always 0 at the start of the first trial, which is timed from power on.
+    unsigned long i = (micros() - last_change_us) / TRACE_INTERVAL_US;
+    uint8_t n = 0;
+    // Leaves at least one interval after the last sample, to print before valves switch.
+    while ((i + 1) * TRACE_INTERVAL_US <= interval_us) {
+        while (micros() - last_change_us < i * TRACE_INTERVAL_US);
+        uint16_t x = analogRead(pressure_pin);
+
+        if (n == 0) {
+            Serial.print("trace: ");
+            Serial.print(trial);
+            Serial.print(" ");
+            Serial.print(phase);
+            Serial.print(" ");
+            Serial.print(i);
+            Serial.print(" ");
+        }
+        Serial.write((uint8_t) ('0' + (x >> 5)));
+        Serial.write((uint8_t) ('0' + (x & 31)));
+        i++;
+        n++;
+
+        if (n == TRACE_LINE_SAMPLES || (i + 1) * TRACE_INTERVAL_US > interval_us) {
+            Serial.print(" ");
+            Serial.println(n);
+            n = 0;
+        }
+    }
+    busy_wait_us(interval_us);
+}
+
 // TODO TODO compare timing accuracy with w/o some interrupt based
 // implementation (would timer interrupts really help? when?)
 void run_sequence() {
@@ -416,6 +460,8 @@ void run_sequence() {
     Serial.println(post_pulse_us);
     #endif
 
+    bool tracing = settings.pressure_trace && pressure_pin && !using_pulse_train;
+
     PinGroup group;
     uint8_t pin;
     for (uint16_t i=0; i<pin_seq.pin_groups_count; i++) {
@@ -423,7 +469,11 @@ void run_sequence() {
 
         print_trial_status(i + 1, &group);
 
-        busy_wait_us(pre_pulse_us);
+        if (tracing) {
+            busy_wait_us_and_trace_pressure(pre_pulse_us, i + 1, 0);
+        } else {
+            busy_wait_us(pre_pulse_us);
+        }
 
         if (using_pulse_train) {
             unsigned long pulse_start_us = micros();
@@ -439,12 +489,18 @@ void run_sequence() {
             }
         } else {
             digital_write_pin_group_balance_and_timing(&group, HIGH);
-            busy_wait_us_and_measure_pressure(pulse_us, i + 1, true);
+            if (tracing) {
+                busy_wait_us_and_trace_pressure(pulse_us, i + 1, 1);
+            } else {
+                busy_wait_us_and_measure_pressure(pulse_us, i + 1, true);
+            }
             digital_write_pin_group_balance_and_timing(&group, LOW);
         }
 
         if (using_pulse_train) {
             busy_wait_us(post_pulse_us);
+        } else if (tracing) {
+            busy_wait_us_and_trace_pressure(post_pulse_us, i + 1, 2);
         } else {
             busy_wait_us_and_measure_pressure(post_pulse_us, i + 1, false);
         }

@@ -35,6 +35,13 @@ outlet side of their valves (to check: pressure should rise if you pinch the out
 they are not, a [pressure sensor](#pressure-sensor) on the Arduino can be used instead.
 Saves a CSV to the current directory. Opens valves for ~4s each, so will release odors.
 
+If there is a back-pressure regulator on the manifold, add `--regulator` to find blocked
+lines, without changing anything on the rig. This uses only 100 mL/min, which orifices like
+the M-5 pass at ~2 PSI, well below what the regulator is set to. So the regulator stays
+shut, unless a line is blocked. Then pressure rises to what it is set to, and the line is
+marked `blocked?`. Takes ~16s per line. Lines that are disconnected after their orifice are
+hard to see this way, since the orifice takes most of the pressure.
+
 
 Measures flow restricting orifices that screw into the valve manifold (like the 10-32 to
 barb ones used in
@@ -80,7 +87,8 @@ pressure sensor, which the Arduino averages itself). Pass `--no-pressure-check` 
 it off. Trials with several valves open on one manifold are not checked.
 
 If a back-pressure regulator holds the manifold at a constant pressure, pressure hardly
-depends on the lines, so this can not be relied on.
+depends on the lines, so this can not be relied on. Run `olf-line-pressures --regulator`
+before the experiment instead.
 
 
 ### Pressure sensor
@@ -98,6 +106,12 @@ manifold instead of the pressures from flow controllers. It must output 0.5-4.5V
    #pressure_sensor_max_psi: 15
    ```
 3. Upload the new firmware, by adding `-u` to the next command you run.
+
+To save pressure every ms (e.g. to see changes right as valves open), run `olf` with
+`--pressure-trace`. This saves a CSV to the current directory (~1.5MB per minute), and
+prints how far pressure got from its final value while valves were open, for each number of
+open valves. [examples/regulator_test.yaml](examples/regulator_test.yaml) uses this to test
+a back-pressure regulator with 1, 3, and 5 valves open.
 
 To use flow controller pressures regardless in the latter two commands, pass
 `--pressure-source alicat`. The sensor is not used with pulse trains, or if following

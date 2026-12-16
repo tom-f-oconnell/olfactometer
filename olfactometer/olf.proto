@@ -65,6 +65,8 @@ message Settings {
     uint32 pressure_pin = 7;
     // How long to wait after valves switch, before starting to average pressure.
     uint32 pressure_settle_us = 8;
+    // If true, prints all samples from pressure_pin (1 per ms), rather than the means.
+    bool pressure_trace = 9;
     // TODO TODO TODO also implement a mirror pin (though for now, just going to
     // always have the flipper mirror allowing light through)
 }

@@ -7,7 +7,9 @@ change in valve states, so this takes almost no work on the host.
 """
 
 from collections import namedtuple
-from statistics import median
+import csv
+from datetime import datetime
+from statistics import mean, median
 import warnings
 
 from olfactometer import util
@@ -39,6 +41,10 @@ MIN_FRACTION = 0.05
 MAX_FRACTION = 0.95
 
 LINE_PREFIX = 'pressure: '
+TRACE_PREFIX = 'trace: '
+
+# Must match TRACE_INTERVAL_US in firmware.
+TRACE_INTERVAL_US = 1000
 
 
 # trial is an index from 0. is_pulse is False for readings from after the pulse (when
@@ -86,6 +92,13 @@ def add_sensor_settings(hardware_dict, generated_config_dict, settle_s=None):
     }
 
 
+def fraction_to_psi(fraction, max_psi=DEFAULT_MAX_PSI):
+    """Returns PSI from sensor output, as a fraction of its supply voltage"""
+    return (max_psi * (fraction - ZERO_FRACTION) /
+        (FULL_SCALE_FRACTION - ZERO_FRACTION)
+    )
+
+
 def parse_line(line, max_psi=DEFAULT_MAX_PSI):
     """Returns `Reading` from a line printed by the firmware, or None if it is not one
 
@@ -97,19 +110,195 @@ def parse_line(line, max_psi=DEFAULT_MAX_PSI):
 
     try:
         trial, is_pulse, *counts, n = line[len(LINE_PREFIX):].split()
-        mean, low, high = [float(x) / ADC_MAX for x in counts]
+        avg, low, high = [float(x) / ADC_MAX for x in counts]
         trial, n, is_pulse = int(trial) - 1, int(n), is_pulse == '1'
     except ValueError:
         return None
 
-    if not MIN_FRACTION <= mean <= MAX_FRACTION:
+    if not MIN_FRACTION <= avg <= MAX_FRACTION:
         return Reading(trial, is_pulse, None, None, None, n)
 
-    def to_psi(fraction):
-        return (max_psi * (fraction - ZERO_FRACTION) /
-            (FULL_SCALE_FRACTION - ZERO_FRACTION)
+    return Reading(trial, is_pulse,
+        *[fraction_to_psi(x, max_psi) for x in (avg, low, high)], n
+    )
+
+
+def parse_trace_line(line):
+    """Returns (trial, phase, index of first sample, samples), or None if garbled
+
+    Trial is an index from 0, phase is 0 before / 1 during / 2 after the pulse, and
+    samples are a list of ADC counts. See `busy_wait_us_and_trace_pressure` in firmware
+    for the format.
+    """
+    try:
+        trial, phase, first, data, n = line[len(TRACE_PREFIX):].split()
+        trial, phase, first, n = int(trial) - 1, int(phase), int(first), int(n)
+    except ValueError:
+        return None
+
+    fives = [ord(c) - ord('0') for c in data]
+    if (len(fives) != 2 * n or trial < 0 or phase not in (0, 1, 2) or
+        not all(0 <= x < 32 for x in fives)):
+        return None
+
+    return trial, phase, first, [32 * a + b for a, b in zip(fives[::2], fives[1::2])]
+
+
+class TraceRecorder:
+    """Saves all samples from the analog sensor to a CSV, and summarizes them.
+
+    CSV has columns 'trial' (from 1), 'pins' (space separated), 'time_s' (from when
+    valves open), and 'psi'. It is created in the working directory, named with the
+    current time.
+
+    Attributes:
+        csv_fname: name of CSV
+    """
+    # Pressure has settled once it stays within this fraction of its final value.
+    SETTLED_WITHIN = 0.02
+
+    def __init__(self, trial_pins, *, pre_pulse_us, pulse_us, post_pulse_us, settle_us,
+        max_psi=DEFAULT_MAX_PSI):
+        """
+        Args:
+            trial_pins: list of lists of pins open in each trial
+            settle_us: samples this soon after valves switch are not in `Reading`s
+            max_psi: PSI at full scale of sensor
+        """
+        self.trial_pins = trial_pins
+        self.durations_us = (pre_pulse_us, pulse_us, post_pulse_us)
+        self.settle_us = settle_us
+        self.max_psi = max_psi
+
+        # (trial, phase) that samples (dict of index -> ADC count) are from
+        self.current = None
+        self.samples = dict()
+
+        self.n_missing = 0
+        self.n_bad_lines = 0
+        self.seen = set()
+        self.pulses = []
+
+        self.csv_fname = datetime.now().strftime('%Y%m%d_%H%M%S_pressure_trace.csv')
+        self._file = open(self.csv_fname, 'w', newline='')
+        self._writer = csv.writer(self._file)
+        self._writer.writerow(['trial', 'pins', 'time_s', 'psi'])
+
+    def add_line(self, line):
+        """Takes each line starting with `TRACE_PREFIX`
+
+        Returns `Reading` for the previous time between valves switching, once that is
+        over (if it was long enough), in place of what firmware would otherwise send.
+        """
+        parsed = parse_trace_line(line)
+        if parsed is None or parsed[0] >= len(self.trial_pins):
+            self.n_bad_lines += 1
+            return None
+
+        trial, phase, first, counts = parsed
+        reading = None
+        if (trial, phase) != self.current:
+            reading = self._finish_phase()
+            self.current = (trial, phase)
+
+        self.samples.update(enumerate(counts, start=first))
+        return reading
+
+    def _finish_phase(self):
+        if self.current is None:
+            return None
+
+        trial, phase = self.current
+        samples, self.samples, self.current = self.samples, dict(), None
+        self.seen.add((trial, phase))
+
+        n_expected = self.durations_us[phase] // TRACE_INTERVAL_US
+        # First trial starts before the Arduino is ready to print.
+        start = min(samples) if (trial, phase) == (0, 0) else 0
+        self.n_missing += n_expected - start - len(samples)
+
+        # From when valves open
+        offset_us = (-self.durations_us[0], 0, self.durations_us[1])[phase]
+        pins = ' '.join(str(p) for p in self.trial_pins[trial])
+        times_s = [(offset_us + i * TRACE_INTERVAL_US) / 1e6 for i in samples]
+        psis = [fraction_to_psi(x / ADC_MAX, self.max_psi) for x in samples.values()]
+        self._writer.writerows([trial + 1, pins, f'{t:.3f}', f'{psi:.3f}']
+            for t, psi in zip(times_s, psis)
         )
-    return Reading(trial, is_pulse, to_psi(mean), to_psi(low), to_psi(high), n)
+        # So that nothing from earlier trials is lost, if interrupted.
+        self._file.flush()
+
+        settled = [x for i, x in samples.items()
+            if i * TRACE_INTERVAL_US >= self.settle_us
+        ]
+        if phase == 0 or len(settled) == 0:
+            return None
+
+        is_connected = MIN_FRACTION <= mean(settled) / ADC_MAX <= MAX_FRACTION
+        if phase == 1 and is_connected:
+            self._summarize_pulse(trial, times_s, psis)
+
+        if not is_connected:
+            return Reading(trial, phase == 1, None, None, None, len(settled))
+
+        return Reading(trial, phase == 1,
+            *[fraction_to_psi(f(settled) / ADC_MAX, self.max_psi)
+                for f in (mean, min, max)
+            ], len(settled)
+        )
+
+    def _summarize_pulse(self, trial, times_s, psis):
+        # Averaged over 5ms, so that this is less about noise of single samples.
+        smooth = [mean(psis[max(0, i - 2):(i + 3)]) for i in range(len(psis))]
+        final = median(psis[-max(1, len(psis) // 4):])
+        unsettled = [t for t, x in zip(times_s, smooth)
+            if abs(x - final) > self.SETTLED_WITHIN * abs(final)
+        ]
+        self.pulses.append({
+            'n_open': len(self.trial_pins[trial]),
+            'final': final,
+            'low': min(smooth),
+            'high': max(smooth),
+            'settled_s': max(unsettled) if unsettled else 0.0,
+        })
+
+    def finish(self):
+        """Call after the last line. Returns last `Reading`, like `add_line`"""
+        reading = self._finish_phase()
+        self._file.close()
+
+        for trial in range(len(self.trial_pins)):
+            for phase, duration_us in enumerate(self.durations_us):
+                if (trial, phase) not in self.seen and (trial, phase) != (0, 0):
+                    self.n_missing += duration_us // TRACE_INTERVAL_US
+
+        return reading
+
+    def print_summary(self):
+        """Prints pressures during pulses, by number of valves open in each"""
+        if not self.seen:
+            warnings.warn('got no pressure trace from Arduino. its firmware may be from '
+                'before support for this was added. re-run with -u to upload.'
+            )
+            return
+
+        if self.pulses:
+            print('\nPressure while valves were open (PSI). low, high, and settling time '
+                'are\nthe most extreme of any trial:'
+            )
+            print(f'{"valves":>6} {"trials":>6} {"final":>6} {"low":>6} {"high":>6}  '
+                f'within {self.SETTLED_WITHIN:.0%} of final after'
+            )
+        for n_open in sorted({p['n_open'] for p in self.pulses}):
+            ps = [p for p in self.pulses if p['n_open'] == n_open]
+            print(f'{n_open:>6} {len(ps):>6} {median(p["final"] for p in ps):>6.2f} '
+                f'{min(p["low"] for p in ps):>6.2f} {max(p["high"] for p in ps):>6.2f}  '
+                f'{max(p["settled_s"] for p in ps):.3f}s'
+            )
+
+        print(f'\nWrote {self.csv_fname}')
+        if self.n_missing > 0 or self.n_bad_lines > 0:
+            warnings.warn(f'{self.n_missing} samples missing from pressure trace')
 
 
 class PressureMonitor:

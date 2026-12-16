@@ -5,6 +5,7 @@ Every function in this file should be a CLI entrypoint (referenced in setup.py)
 """
 
 import argparse
+import warnings
 
 import pyperclip
 
@@ -33,6 +34,10 @@ def main_cli(config_path=None):
         dest='check_pressure', help='do not warn about odor lines that seem blocked or '
         'disconnected. by default, this is checked using the pressure sensor, or one '
         'reading from each odor flow controller per trial.'
+    )
+    parser.add_argument('--pressure-trace', action='store_true', dest='trace_pressure',
+        help='saves pressure every ms, from the sensor on the Arduino, to a CSV in the '
+        'current directory. also prints how much it changed while valves were open.'
     )
 
     if _DEBUG:
@@ -412,10 +417,23 @@ def line_pressure_cli():
         'will only test these odor pins (comma separated), in order passed'
     )
 
+    parser.add_argument('--regulator', action='store_true', help='for use with a '
+        'back-pressure regulator on the manifold, without changing its setting. uses a '
+        'flow low enough that all of it goes through the open line (unless blocked), '
+        'with no carrier flow. changes defaults to: '
+        + ' '.join(f'--{k.replace("_", "-")} {v:g}'
+            for k, v in line_pressure.REGULATOR_DEFAULTS.items()
+        )
+    )
+
     add_pressure_source_arg(parser)
+
+    if parser.parse_known_args()[0].regulator:
+        parser.set_defaults(**line_pressure.REGULATOR_DEFAULTS)
 
     kwargs = util.parse_args(parser)
 
+    regulator = kwargs.pop('regulator')
     source = kwargs.pop('pressure_source')
     hardware_config = kwargs.pop('hardware_config')
     on_s = kwargs.pop('on_secs')
@@ -436,11 +454,14 @@ def line_pressure_cli():
 
     config_dict, trials = line_pressure.make_config(hardware_dict, odor_flow=odor_flow,
         total_flow=total_flow, on_s=on_s, off_s=off_s, n_repeats=n_repeats, pins=pins,
-        settle_s=settle_s
+        settle_s=settle_s, regulator=regulator
     )
     recorder = line_pressure.PressureRecorder(hardware_dict, trials, on_s=on_s,
-        off_s=off_s, settle_s=settle_s, sensor=sensor
+        off_s=off_s, settle_s=settle_s, sensor=sensor, regulator=regulator
     )
+    if regulator:
+        # Expected, since there is no flow at all in the first trial.
+        warnings.filterwarnings('ignore', message='setpoint sum is not the same')
 
     main(config_dict, on_poll=recorder, on_pressure=recorder.add_sensor_reading,
         **kwargs
@@ -448,6 +469,10 @@ def line_pressure_cli():
 
     rows = line_pressure.summarize(recorder, odor_flow, tolerance_percent=tolerance)
     line_pressure.print_summary(rows, odor_flow)
+    if any('blocked' in r['note'] for r in rows) and regulator:
+        print('\nPressure falls slowly after a blocked line, so the next one tested can '
+            'also seem\nhigh. Re-test lines with -i, after fixing any that are blocked.'
+        )
 
     if recorder.n_failed > 0:
         print(f'\n{recorder.n_failed} flow controller readings failed')

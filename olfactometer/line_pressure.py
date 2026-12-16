@@ -28,13 +28,25 @@ MAX_ZERO_FLOW_PSIA = 17.0
 # Below this fraction of the flow setpoint, line is considered blocked.
 MIN_FLOW_FRACTION = 0.95
 
+# Above this percent over the median, line is considered blocked with a back-pressure
+# regulator, since then the flow goes through the regulator (so still reaches setpoint).
+MAX_PERCENT_WITH_REGULATOR = 50
+
+# Defaults of `olf-line-pressures` with --regulator. M-5 orifices take ~2.2 PSI at this
+# flow, where a regulator set to ~8 PSI stays shut. Pressure takes ~13s to fall from that
+# to within 3% of the final value, with ~15mL of manifold and tubing. Off time is short so
+# that pressure stays similar between lines (with all valves shut, it would increase).
+REGULATOR_DEFAULTS = {'odor_flow': 100.0, 'on_secs': 16.0, 'off_secs': 0.1,
+    'settle_secs': 13.0, 'tolerance': 10.0
+}
+
 ZERO = 'zero'
 WARMUP = 'warmup'
 MEASURE = 'measure'
 
 
 def make_config(hardware_dict, *, odor_flow, total_flow, on_s, off_s, n_repeats=1,
-    pins=None, settle_s=None):
+    pins=None, settle_s=None, regulator=False):
     """Returns config to open each valve in sequence, and list of what each trial is for
 
     Args:
@@ -47,6 +59,8 @@ def make_config(hardware_dict, *, odor_flow, total_flow, on_s, off_s, n_repeats=
         pins: list of int valve pins to test. all odor pins are tested if None.
         settle_s: seconds to wait after valves switch, before firmware measures pressure
             (only used if hardware has an analog pressure sensor)
+        regulator: whether a back-pressure regulator is on the manifold, with all flow
+            controllers connected to it. turns carrier flow off.
 
     Returns config dict (as `olf.main` input) and list of (pin, ZERO|WARMUP|MEASURE)
     tuples, with one per trial. Odor flow is off in the ZERO trial, to measure the
@@ -96,6 +110,13 @@ def make_config(hardware_dict, *, odor_flow, total_flow, on_s, off_s, n_repeats=
         # Carrier makes up the difference, so total flow is the same on each trial.
         setpoint['sccm'] = 0.0 if mfc_id in odor_mfc_ids else total_flow
 
+    if regulator:
+        for setpoints in config_dict[flow.flow_setpoints_sequence_key]:
+            for setpoint in setpoints:
+                mfc_id = setpoint.get('address', setpoint.get('port'))
+                if mfc_id not in odor_mfc_ids:
+                    setpoint['sccm'] = 0.0
+
     return config_dict, trials
 
 
@@ -122,7 +143,7 @@ class PressureRecorder:
         n_failed: number of times a flow controller could not be read
     """
     def __init__(self, hardware_dict, trials, *, on_s, off_s, settle_s,
-        sensor=False):
+        sensor=False, regulator=False):
         """
         Args:
             hardware_dict: output of `config_io.load_hardware_config`
@@ -131,8 +152,9 @@ class PressureRecorder:
             off_s: same as passed to `make_config`
             settle_s: seconds to wait after valves switch, before sampling
             sensor: whether pressures are from analog sensor, not flow controllers
+            regulator: same as passed to `make_config`. balances are not measured.
         """
-        if min(on_s, off_s) <= settle_s + END_MARGIN_S:
+        if (on_s if regulator else min(on_s, off_s)) <= settle_s + END_MARGIN_S:
             raise ValueError(f'on ({on_s}s) and off ({off_s}s) times must both be '
                 f'longer than settling time ({settle_s}s) + {END_MARGIN_S}s'
             )
@@ -142,6 +164,7 @@ class PressureRecorder:
         self.off_s = off_s
         self.settle_s = settle_s
         self.sensor = sensor
+        self.regulator = regulator
 
         _, self.pins2balances, _ = common.get_available_pins(hardware_dict)
         self.pins2mfc_ids = flow.get_pins2mfc_ids(hardware_dict)
@@ -194,7 +217,7 @@ class PressureRecorder:
 
     def add_sensor_reading(self, reading):
         """Takes `pressure.Reading`s, for `olf.run` `on_pressure` arg"""
-        if not self.sensor:
+        if not self.sensor or (self.regulator and not reading.is_pulse):
             return
 
         if reading.mean is None:
@@ -236,7 +259,9 @@ def summarize(recorder, odor_flow, tolerance_percent=5.0):
 
     balance_pins = set(recorder.pins2balances.values())
     tested_pins = {p for p, trial_type in recorder.trials if trial_type == MEASURE}
-    lines = tested_pins | {recorder.pins2balances[p] for p in tested_pins}
+    lines = set(tested_pins)
+    if not recorder.regulator:
+        lines |= {recorder.pins2balances[p] for p in tested_pins}
 
     rows = []
     for pin in lines:
@@ -278,6 +303,8 @@ def summarize(recorder, odor_flow, tolerance_percent=5.0):
                 r['percent_vs_median'] = percent
                 if abs(percent) > tolerance_percent:
                     r['note'] = 'high' if percent > 0 else 'low'
+                if recorder.regulator and percent > MAX_PERCENT_WITH_REGULATOR:
+                    r['note'] = 'blocked?'
 
             if r['flow'] < MIN_FLOW_FRACTION * odor_flow:
                 r['note'] = 'flow not reached (blocked?)'

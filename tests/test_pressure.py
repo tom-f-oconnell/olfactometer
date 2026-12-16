@@ -6,7 +6,9 @@ lines, using the simulated hardware from `test_line_pressure`.
 """
 
 import csv
+from os.path import abspath, join, split
 import sys
+import time
 
 import pytest
 import yaml
@@ -52,6 +54,48 @@ class ArduinoWithSensor(FakeArduino):
                 f'{x:.0f} {x:.0f} 100\r\n'
             ]
         return self.pending.pop(0).encode() if self.pending else b''
+
+
+class ArduinoWithTrace(FakeArduino):
+    """Sends all samples, as firmware does if `pressure_trace` is set"""
+    pins2psi = None
+    drop_line = None
+
+    def readline(self):
+        if self.start_s is None:
+            return super().readline()
+
+        assert self.settings.pressure_trace
+        if not hasattr(self, 'lines'):
+            self.lines = self.make_lines()
+        # Each is sent once its last sample would have been taken
+        if self.lines and time.time() - self.start_s >= self.lines[0][0]:
+            return self.lines.pop(0)[1].encode()
+        time.sleep(0.002)
+        return b'' if self.lines else b'Finished\r\n'
+
+    def make_lines(self):
+        t = self.settings.timing
+        lines = []
+        end_s = 0
+        for trial, group in enumerate(self.pin_sequence.pin_groups):
+            durations_us = (t.pre_pulse_us, t.pulse_us, t.post_pulse_us)
+            for phase, duration_us in enumerate(durations_us):
+                n = duration_us // 1000
+                psi = self.pins2psi[tuple(group.pins)] if phase == 1 else 8.0
+                counts = [to_counts(psi)] * n
+                if phase == 1:
+                    counts[:20] = [to_counts(psi - 2)] * 20
+                for first in range(0, n, 32):
+                    xs = [int(round(x)) for x in counts[first:first + 32]]
+                    data = ''.join(chr(48 + (x >> 5)) + chr(48 + (x & 31)) for x in xs)
+                    lines.append((end_s + (first + len(xs)) / 1000,
+                        f'trace: {trial + 1} {phase} {first} {data} {len(xs)}\r\n'
+                    ))
+                end_s += duration_us / 1e6
+        if self.drop_line is not None:
+            lines.pop(self.drop_line)
+        return lines
 
 
 @pytest.fixture
@@ -260,3 +304,133 @@ def test_settings():
     validation.validate_protobuf(message)
 
     assert 'pressure_pin' not in make_config(SINGLE_MANIFOLD)['settings']
+
+
+def test_trace(fake_hardware, monkeypatch, tmp_path, capsys, recwarn):
+    monkeypatch.chdir(tmp_path)
+    pins2psi = {(37,): 8.2, (38,): 8.2, (39,): 8.2, (40,): 9.5, (37, 38, 39): 7.5}
+    monkeypatch.setattr(ArduinoWithTrace, 'pins2psi', pins2psi)
+    fake_hardware(FakeController([37, 38, 39, 40], 50, RESISTANCES), ArduinoWithTrace)
+
+    config = make_config(WITH_SENSOR)
+    common.add_pinlist([list(pins) for pins in pins2psi], config)
+    config[flow.flow_setpoints_sequence_key] *= 2
+    del config[flow.flow_setpoints_sequence_key][len(pins2psi):]
+    olf.main(config, pause_before_start=False, check_pressure=True, trace_pressure=True)
+
+    csv_path, = tmp_path.glob('*_pressure_trace.csv')
+    with open(csv_path, newline='') as f:
+        rows = list(csv.DictReader(f))
+    assert len(rows) == 5 * 700
+    for trial, (pins, psi) in enumerate(pins2psi.items(), start=1):
+        xs = [r for r in rows if r['trial'] == str(trial)]
+        assert {r['pins'] for r in xs} == {' '.join(str(p) for p in pins)}
+        assert [float(r['time_s']) for r in xs] == pytest.approx(
+            [i / 1000 for i in range(-100, 600)]
+        )
+        by_time = {float(r['time_s']): float(r['psi']) for r in xs}
+        for t, expected in ((-0.001, 8), (0, psi - 2), (0.019, psi - 2), (0.02, psi),
+            (0.499, psi), (0.5, 8)):
+            assert by_time[t] == pytest.approx(expected, abs=0.02)
+
+    out = capsys.readouterr().out
+    summary = out[out.index('valves trials'):].splitlines()[1:3]
+    for line, expected in zip(summary, ((1, 4, 8.2, 6.2, 9.5), (3, 1, 7.5, 5.5, 7.5))):
+        *values, settled = line.split()
+        assert [float(x) for x in values] == pytest.approx(expected, abs=0.02)
+        assert settled == '0.021s'
+    assert 'trace: ' not in out
+    # Check for blocked lines should still work, from what is in the trace.
+    assert 'WARNING: pin 40 (odor40): pressure 1.3' in out
+    assert not any('missing' in str(w.message) for w in recwarn)
+
+    monkeypatch.setattr(ArduinoWithTrace, 'drop_line', 10)
+    with pytest.warns(UserWarning, match='^32 samples missing'):
+        olf.main(config, pause_before_start=False, trace_pressure=True)
+
+
+def test_regulator_test_example(fake_hardware, monkeypatch, tmp_path, capsys):
+    path = join(split(abspath(__file__))[0], '..', 'examples', 'regulator_test.yaml')
+    with open(path) as f:
+        config = yaml.safe_load(f)
+    for k in config['settings']['timing']:
+        config['settings']['timing'][k] = 100000
+    config['settings']['pressure_settle_us'] = 50000
+
+    monkeypatch.chdir(tmp_path)
+    pins2psi = {tuple(range(37, 37 + n)): 8.5 - n / 10 for n in (1, 3, 5)}
+    monkeypatch.setattr(ArduinoWithTrace, 'pins2psi', pins2psi)
+    fake_hardware(FakeController(), ArduinoWithTrace)
+    olf.main(config, pause_before_start=False, check_pressure=True, trace_pressure=True)
+    out = capsys.readouterr().out
+    summary = out[out.index('valves trials'):].splitlines()[1:4]
+    assert [x.split()[:2] for x in summary] == [['1', '3'], ['3', '3'], ['5', '3']]
+
+
+def test_trace_requirements(fake_hardware, monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    controller = FakeController([37, 38, 39, 40], 50, RESISTANCES)
+    fake_hardware(controller, ArduinoWithSensor)
+    with pytest.raises(ValueError, match='requires a pressure sensor'):
+        olf.main(make_config(SINGLE_MANIFOLD), trace_pressure=True)
+
+    config = make_config(WITH_SENSOR)
+    config['settings']['timing'].update(pulse_train_on_us=1000, pulse_train_off_us=1000)
+    with pytest.raises(ValueError, match='not supported'):
+        olf.main(config, trace_pressure=True)
+
+    # As if firmware is from before it supported this
+    with pytest.warns(UserWarning, match='got no pressure trace'):
+        olf.main(make_config(WITH_SENSOR), pause_before_start=False,
+            trace_pressure=True
+        )
+
+
+def test_parse_trace_line():
+    # 1023 is the highest value, and 0 the lowest
+    assert pressure.parse_trace_line('trace: 2 1 64 OO00:C 3\r\n') == (
+        1, 1, 64, [1023, 0, 339]
+    )
+    for bad in ('2 1 64 OO00: 3', '2 1 64 OO00 3', '2 3 64 OO 1', '2 1 64 O~ 1', ''):
+        assert pressure.parse_trace_line(f'trace: {bad}\r\n') is None
+
+
+@pytest.mark.parametrize('sensor', [False, True])
+def test_line_pressures_with_regulator(fake_hardware, monkeypatch, tmp_path, capsys,
+    recwarn, sensor):
+    """Blocked line should be found, though flow still reaches setpoint"""
+    class WithRegulator(FakeController):
+        def get(self):
+            # With the regulator, there can be flow while no valve is open.
+            if FakeArduino.current.switched_pins() - {50}:
+                data = super().get()
+            else:
+                data = {'pressure': 99.0, 'mass_flow': self.sccm}
+            return {**data, 'pressure': min(data['pressure'], 14.7 + 8.2)}
+
+    resistances = {37: 4.4, 38: 4.5, 39: 99.0, 40: 4.6, 50: 99.0}
+    controller = WithRegulator([37, 38, 39, 40], 50, resistances)
+    fake_hardware(controller, ArduinoWithSensor if sensor else FakeArduino)
+    carrier = flow.open_alicat_controllers()[0]['H']
+
+    path = tmp_path / 'hardware.yaml'
+    path.write_text(yaml.safe_dump(WITH_SENSOR if sensor else SINGLE_MANIFOLD))
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys, 'argv', ['olf-line-pressures', '--regulator', '-y', '-r',
+        str(path), '-s', '0.6', '-w', '0.2'
+    ])
+    line_pressure_cli()
+    assert not any('setpoint sum' in str(w.message) for w in recwarn)
+
+    csv_path, = tmp_path.glob('*_line_pressures.csv')
+    with open(csv_path, newline='') as f:
+        rows = {int(r['pin']): r for r in csv.DictReader(f)}
+    # Outlet of the balance valve is capped
+    assert set(rows) == {37, 38, 39, 40}
+    assert {p: r['note'] for p, r in rows.items()} == {37: '', 38: '', 39: 'blocked?',
+        40: ''
+    }
+    assert float(rows[37]['pressure']) == pytest.approx(2.2, abs=0.02)
+    assert set(carrier.setpoints) == {0}
+    assert controller.setpoints == [0, 100]
+    assert 'Re-test lines with -i' in capsys.readouterr().out

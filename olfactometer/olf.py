@@ -432,7 +432,8 @@ baud_rate = None
 def run(config, port=None, fqbn=None, do_upload=False, timeout_s=2.0,
     pause_before_start=True, check_set_flows=False, allow_version_mismatch=False,
     ignore_ack=False, try_parse=False, speed_factor=None, verbose=False,
-    on_poll=None, on_pressure=None, check_pressure=False, _first_run=True):
+    on_poll=None, on_pressure=None, check_pressure=False, trace_pressure=False,
+    _first_run=True):
     """Runs a single configuration file on the olfactometer.
 
     Args:
@@ -450,6 +451,9 @@ def run(config, port=None, fqbn=None, do_upload=False, timeout_s=2.0,
 
     check_pressure (bool): whether to warn about odor lines that seem blocked or
         disconnected, if config has what is needed (see `pressure.PressureMonitor`)
+
+    trace_pressure (bool): whether to save all samples from the analog pressure sensor
+        to a CSV (see `pressure.TraceRecorder`)
     """
     global curr_msg_num
     global baud_rate
@@ -509,6 +513,17 @@ def run(config, port=None, fqbn=None, do_upload=False, timeout_s=2.0,
     warn = True
     validation.validate_config_dict(config_dict, warn=warn)
     validation.validate_protobuf(all_required_data, warn=warn)
+
+    if trace_pressure:
+        if settings.pressure_pin == 0:
+            raise ValueError('pressure trace requires a pressure sensor '
+                f'({pressure.sensor_pin_key} in hardware config)'
+            )
+        if settings.follow_hardware_timing or settings.timing.pulse_train_on_us > 0:
+            raise ValueError('pressure trace not supported with hardware timing or '
+                'pulse trains'
+            )
+        settings.pressure_trace = True
 
     if check_set_flows and flow.flow_setpoints_sequence_key not in config_dict:
         raise ValueError('check_set_flows=True only valid if '
@@ -689,6 +704,14 @@ def run(config, port=None, fqbn=None, do_upload=False, timeout_s=2.0,
             use_flow_controllers=mfc_id2flow_controller is not None
         )
 
+    def handle_pressure(reading):
+        if reading is None:
+            return
+        if on_pressure is not None:
+            on_pressure(reading)
+        if pressure_monitor is not None:
+            pressure_monitor.add_sensor_reading(reading)
+
     # TODO TODO define some class that has its own context manager that maybe
     # essentially wraps the Serial one? (just so people don't need that much
     # boilerplate, including explicit calls to pyserial, when using this in
@@ -748,6 +771,17 @@ def run(config, port=None, fqbn=None, do_upload=False, timeout_s=2.0,
 
         # TODO err in not settings.follow_hardware_timing case, if enough time
         # has passed before we get first trial status print?
+
+        trace_recorder = None
+        if trace_pressure:
+            trace_recorder = pressure.TraceRecorder(
+                [list(util.get_trial_pins(pin_sequence, i)) for i in range(n_trials)],
+                pre_pulse_us=settings.timing.pre_pulse_us,
+                pulse_us=settings.timing.pulse_us,
+                post_pulse_us=settings.timing.post_pulse_us,
+                settle_us=settings.pressure_settle_us,
+                max_psi=sensor.get('max_psi', pressure.DEFAULT_MAX_PSI)
+            )
 
         start_time_s = time.time()
 
@@ -852,14 +886,15 @@ def run(config, port=None, fqbn=None, do_upload=False, timeout_s=2.0,
                     line = line.decode()
 
                     if line.startswith(pressure.LINE_PREFIX):
-                        reading = pressure.parse_line(line,
+                        handle_pressure(pressure.parse_line(line,
                             sensor.get('max_psi', pressure.DEFAULT_MAX_PSI)
-                        )
-                        if reading is not None:
-                            if on_pressure is not None:
-                                on_pressure(reading)
-                            if pressure_monitor is not None:
-                                pressure_monitor.add_sensor_reading(reading)
+                        ))
+                        continue
+
+                    if (trace_recorder is not None and
+                        line.startswith(pressure.TRACE_PREFIX)):
+
+                        handle_pressure(trace_recorder.add_line(line))
                         continue
 
                     # still letting arduino do printing in this case for now,
@@ -886,6 +921,10 @@ def run(config, port=None, fqbn=None, do_upload=False, timeout_s=2.0,
                 except ValueError as e:
                     print(e)
                     print(line)
+
+        if trace_recorder is not None:
+            handle_pressure(trace_recorder.finish())
+            trace_recorder.print_summary()
 
         if pressure_monitor is not None:
             pressure_monitor.print_summary()

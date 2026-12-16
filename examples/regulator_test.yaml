@@ -1,0 +1,35 @@
+# To test how well a back-pressure regulator holds pressure, as the number of open valves
+# changes. Needs a pressure sensor on the manifold. Run with:
+# olf examples/regulator_test.yaml --pressure-trace
+#
+# Flow controllers are not changed by this, so first set them to the total flow you will
+# use (e.g. 2000 mL/min, between all of those connected to the manifold).
+#
+# Pins are for hardware/single_manifold2.yaml in tom_olfactometer_configs. Change as
+# needed. There is no balance_pin, as the normally open valve is not used with a regulator
+# (its outlet should be capped).
+settings:
+  timing:
+    pre_pulse_us: 5000000
+    pulse_us: 5000000
+    post_pulse_us: 5000000
+
+  # A0 on an Arduino Mega
+  pressure_pin: 54
+  pressure_settle_us: 2500000
+
+pressure_sensor:
+  max_psi: 15
+  pins: [37, 38, 39, 40, 41]
+
+pin_sequence:
+  pin_groups:
+  - pins: [37]
+  - pins: [37, 38, 39]
+  - pins: [37, 38, 39, 40, 41]
+  - pins: [37]
+  - pins: [37, 38, 39]
+  - pins: [37, 38, 39, 40, 41]
+  - pins: [37]
+  - pins: [37, 38, 39]
+  - pins: [37, 38, 39, 40, 41]
