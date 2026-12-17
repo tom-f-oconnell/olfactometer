@@ -95,7 +95,9 @@ jobs:
         if: steps.firmware.outputs.current == 'true' && runner.os == 'Windows'
         shell: pwsh
         run: |
-          Start-Process dist\Olfactometer-Setup.exe -ArgumentList '/SILENT' -Wait
+          # (not -Wait, which would also wait for the app the installer opens)
+          $setup = Start-Process dist\Olfactometer-Setup.exe -ArgumentList '/SILENT' -PassThru
+          $setup.WaitForExit()
           $app = "$env:LOCALAPPDATA\Programs\Olfactometer\Olfactometer.exe"
           if (-not (Test-Path $app)) { throw "not installed at $app" }
           if (-not (Test-Path "$env:USERPROFILE\Desktop\Olfactometer.lnk") -and
