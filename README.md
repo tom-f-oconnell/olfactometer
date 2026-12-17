@@ -118,6 +118,22 @@ To use flow controller pressures regardless in the latter two commands, pass
 hardware timing.
 
 
+### Flow controllers on one port
+
+Flow controllers named by address (`*_flow_controller_address` in the hardware config)
+are found by asking each serial port whose USB IDs are in
+`safe_usb_ids_to_check_for_mfcs`. Several can share one port (Alicat's "Multiple Device
+(Addressable)" wiring), as long as each has its own address, and none is set to "@".
+
+If they are all on one known port (like port C of the
+[mixing-olfactometer](https://github.com/tom-f-oconnell/mixing-olfactometer) driver
+board), name it in the hardware config instead, and no other port is searched or opened:
+```
+flow_controllers_port: /dev/serial/by-id/usb-FTDI_Quad_RS232-HS-if02-port0
+```
+(or e.g. `COM7` on Windows). `safe_usb_ids_to_check_for_mfcs` is then not needed.
+
+
 ### Supported microcontrollers
 
 Anything with an AVR microprocessor that is compatible with the Arduino IDE

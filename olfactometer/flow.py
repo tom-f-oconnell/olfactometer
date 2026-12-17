@@ -46,6 +46,11 @@ odor_pins2mfc_ids_key = 'odor_pins2mfc_ids'
 # (and that they are in the range for USB ids too, ideally)
 safe_usb_ids_key = 'safe_usb_ids_to_check_for_mfcs'
 
+# Serial port that all flow controllers share (each answering to its own address), e.g.
+# an RS-232 port they are all wired to. If set, controllers are only opened on this
+# port, and no other port is searched (or opened).
+shared_port_key = 'flow_controllers_port'
+
 # This cost is incurrent 6 times in checking whether a FlowMeter is connected
 # (two <flowmeter>.get() calls, w/ currently-unchangeable 2 retries for each)
 # Default is 1s. 0.1s is about twice what I've seen a single get call take (in some
@@ -80,24 +85,21 @@ def find_port_for_controller_address(address, safe_usb_ids_to_check_for_mfcs=Non
 
     ports = sorted(list_ports.comports())
 
-    if _last_port is not None:
+    # Several controllers can share one port (each w/ its own address), so ports that
+    # already have one are still tried. Trying the last port this address was found on
+    # first, then those other controllers were found on, then the rest.
+    found_ports = set(_address2port.values())
+    def _priority(port):
+        if port.device == _last_port:
+            return 0
+        if port.device in found_ports:
+            return 1
+        return 2
 
-        last_port_obj = None
-        other_port_objs = []
-        for p in ports:
-            if p.device == _last_port:
-                last_port_obj = p
-            else:
-                other_port_objs.append(p)
-
-        if last_port_obj is not None:
-            # Just re-ordering to try the last known port first, if it's provided.
-            ports = [last_port_obj] + other_port_objs
+    # (sort is stable, so ports otherwise stay in sorted order)
+    ports = sorted(ports, key=_priority)
 
     for port in ports:
-        if port.device in _address2port.values():
-            continue
-
         if _DEBUG:
             print(f'trying port {port.device}')
 
@@ -127,11 +129,14 @@ def find_port_for_controller_address(address, safe_usb_ids_to_check_for_mfcs=Non
 _mfc_id2initial_get_output = dict()
 def open_alicat_controller(mfc_id=None, *, port=None, address=None, id_type=None,
     save_initial_setpoints=True, check_gas_is_air=True, verbose=False,
-    safe_usb_ids_to_check_for_mfcs=None, _skip_read_check=False, _last_port=None
-    ) -> FlowController:
+    safe_usb_ids_to_check_for_mfcs=None, shared_port=None, _skip_read_check=False,
+    _last_port=None) -> FlowController:
     """Returns opened alicat.FlowController for controller on input port/address.
 
     Also registers atexit function to close connection and restore previous setpoints.
+
+    If `shared_port` is set, a controller referenced by address is opened on that port,
+    without searching any others.
 
     Unless save_initial_setpoints and check_gas_is_air are both False, queries the
     controller to set corresponding entry in `_mfc_id2initial_get_output`.
@@ -170,13 +175,13 @@ def open_alicat_controller(mfc_id=None, *, port=None, address=None, id_type=None
 
     # Raises OSError under some conditions (maybe just via pyserial?)
     if id_type == 'address':
-        try:
+        if shared_port is not None:
+            port = shared_port
+        else:
             port = find_port_for_controller_address(address,
                 safe_usb_ids_to_check_for_mfcs=safe_usb_ids_to_check_for_mfcs,
                 _last_port=_last_port
             )
-        except FlowHardwareNotFound:
-            raise
 
         # TODO also handle an IOError here? similar questions to below. or are we
         # essentially guaranteed to be able to open it, having passed the
@@ -270,12 +275,18 @@ def handle_flow_control_requirement(config_dict, err, warn_msg: str) -> None:
 def open_alicat_controllers(config_dict, _skip_read_check=False, verbose=False):
     """Returns a dict of str port/address -> opened alicat.FlowController
 
+    If `config_dict` has `shared_port_key`, all controllers are opened on that port,
+    and no other port is searched.
+
     Raises:
-        FlowHardwareNotFound (see `find_port_for_controller_address`)
+        FlowHardwareNotFound (see `find_port_for_controller_address`, or if a controller
+            does not answer on the shared port)
     """
+    shared_port = config_dict.get(shared_port_key)
+
     safe_usb_ids_to_check_for_mfcs = None
     # TODO require this is here? thread unsafe= kwarg thru (from inner find_* call)?
-    if safe_usb_ids_key in config_dict:
+    if shared_port is None and safe_usb_ids_key in config_dict:
         safe_vid_pid_pairs = config_dict[safe_usb_ids_key]
 
         # TODO move to hardware config validation (or just general flow validation? now
@@ -297,7 +308,7 @@ def open_alicat_controllers(config_dict, _skip_read_check=False, verbose=False):
     # var)?
     cache_fname = _last_address2port_cache_fname(mkdir=True)
     last_address2port = None
-    if cache_fname.exists():
+    if shared_port is None and cache_fname.exists():
         with open(cache_fname, 'r') as f:
             last_address2port = yaml.safe_load(f)
             assert type(last_address2port) is dict
@@ -321,6 +332,11 @@ def open_alicat_controllers(config_dict, _skip_read_check=False, verbose=False):
     else:
         raise ValueError("first flow controller settings missing 'address' or 'port'")
 
+    if shared_port is not None and id_type != 'address':
+        raise ValueError(f'{shared_port_key} can only be used with flow controllers '
+            "referenced by 'address'"
+        )
+
     mfc_id_set = set()
     mfc_id2flows = dict()
     for trial_setpoints in flow_setpoints_sequence:
@@ -336,7 +352,16 @@ def open_alicat_controllers(config_dict, _skip_read_check=False, verbose=False):
 
     # Checking we can find the ports of all flow controller addresses before we try
     # opening any, so that we can decide not to err if require_flow_controllers=False
-    if id_type == 'address':
+    if shared_port is not None:
+        for address in sorted(mfc_id_set):
+            if not FlowController.is_connected(shared_port, address=address,
+                timeout=read_timeout_s):
+
+                raise FlowHardwareNotFound(f'no MFC with address {address} answered '
+                    f'on {shared_port} ({shared_port_key} in config)'
+                )
+
+    elif id_type == 'address':
         for address in mfc_id_set:
             last_port = None
             if last_address2port is not None:
@@ -369,7 +394,8 @@ def open_alicat_controllers(config_dict, _skip_read_check=False, verbose=False):
         try:
             c = open_alicat_controller(mfc_id, id_type=id_type, verbose=verbose,
                 safe_usb_ids_to_check_for_mfcs=safe_usb_ids_to_check_for_mfcs,
-                _skip_read_check=_skip_read_check, _last_port=last_port
+                shared_port=shared_port, _skip_read_check=_skip_read_check,
+                _last_port=last_port
             )
 
         # TODO TODO if i end up using a different error type when unable to open/find
@@ -383,9 +409,10 @@ def open_alicat_controllers(config_dict, _skip_read_check=False, verbose=False):
         mfc_id2flow_controller[mfc_id] = c
         print('done', flush=True)
 
-    with open(cache_fname, 'w') as f:
-        # _address2port populated in the open_alicat_controller calls above
-        yaml.safe_dump(_address2port, f)
+    if shared_port is None:
+        with open(cache_fname, 'w') as f:
+            # _address2port populated in the open_alicat_controller calls above
+            yaml.safe_dump(_address2port, f)
 
     if _DEBUG:
         took_s = time.time() - start_s
@@ -666,14 +693,20 @@ def generate_flow_setpoint_sequence(input_config_dict, hardware_dict, generated_
     odor_mfc_ids = sorted([_get_mfc_id(p) for p in odor_mfc_prefixes])
 
     # _using_addresses only defined after all the _get_mfc_id calls in previous 2 lines
+    if shared_port_key in hardware_dict and not _using_addresses:
+        raise FlowHardwareNotConfigured(f'{shared_port_key} set in hardware config, '
+            'but flow controllers are referenced by port. use *_flow_controller_address '
+            'instead.'
+        )
+
     if _using_addresses:
-        if safe_usb_ids_key not in hardware_dict:
+        if safe_usb_ids_key not in hardware_dict and shared_port_key not in hardware_dict:
             # TODO could also thread unsafe= thru and mention that option, but might
             # also want to unsupport that...
             raise FlowHardwareNotConfigured('flow controllers referenced by addresses '
                 '(the IDs set in the physical Alicat config; rather than raw ports), '
-                f'but {safe_usb_ids_key} not in hardware config YAML. will not search '
-                'ports without this specified!'
+                f'but neither {safe_usb_ids_key} nor {shared_port_key} in hardware '
+                'config YAML. will not search ports without the former specified!'
             )
 
     assert _using_addresses is not None
@@ -700,8 +733,9 @@ def generate_flow_setpoint_sequence(input_config_dict, hardware_dict, generated_
         if require_flow_controllers is not None:
             config_dict[require_flow_controllers_key] = require_flow_controllers
 
-        if safe_usb_ids_key in hardware_dict:
-            config_dict[safe_usb_ids_key] = hardware_dict[safe_usb_ids_key]
+        for k in (safe_usb_ids_key, shared_port_key):
+            if k in hardware_dict:
+                config_dict[k] = hardware_dict[k]
 
         config_dict[odor_pins2mfc_ids_key] = odor_pins2mfc_ids
         config_dict[flow_setpoints_sequence_key] = flow_setpoints_sequence
