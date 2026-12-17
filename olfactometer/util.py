@@ -347,9 +347,9 @@ def argparse_arduino_id_args(parser: Optional[ArgumentParser] = None) -> Argumen
     )
     parser.add_argument('-f', '--fqbn', action='store', default=None,
         help='Fully Qualified Board Name, e.g.: arduino:avr:uno. corresponds to'
-        ' arduino-cli -b/--fqbn. mainly for testing compilation with other '
-        'boards. your connected board should be detected without needing to '
-        'pass this.'
+        ' arduino-cli -b/--fqbn. only needed to pick one of several connected '
+        'boards (or to compile for other boards). a single connected board '
+        '(including a mixing-olfactometer driver board) is detected without it.'
     )
     return parser
 

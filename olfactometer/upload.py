@@ -9,6 +9,7 @@ import tempfile
 import warnings
 import sys
 import json
+import re
 
 import olfactometer
 from olfactometer import util, THIS_PACKAGE_DIR
@@ -142,12 +143,111 @@ def make_arduino_sketch_and_libraries(sketch_dir, arduino_lib_dir,
             copy_or_link(src, dst)
 
 
+# USB VID/PID of the FT4232H on the mixing-olfactometer driver board. Its first channel
+# (port A) is wired to an ATmega2560, numbered as an Arduino Mega 2560.
+DRIVER_BOARD_USB_ID = (0x0403, 0x6011)
+DRIVER_BOARD_FQBN = 'arduino:avr:mega'
+
+
+def _same_port(a, b):
+    if util.in_windows():
+        return a.upper() == b.upper()
+    # So /dev/serial/by-id/... links compare equal to the /dev/ttyUSB* they point to.
+    return realpath(a) == realpath(b)
+
+
+def _same_fqbn(a, b):
+    # Ignoring any board options (e.g. 'arduino:avr:mega:cpu=atmega2560').
+    return a.split(':')[:3] == b.split(':')[:3]
+
+
+def _natural_key(s):
+    return [int(x) if x.isdigit() else x for x in re.split(r'(\d+)', s)]
+
+
+def driver_board_ports():
+    """Returns ports of each connected driver board's valve controller (its port A).
+
+    Only USB descriptors are read: no port is opened.
+    """
+    from serial.tools import list_ports
+
+    first_channel_ports = []
+    unknown_channel_ports = []
+    for p in list_ports.comports():
+        if (p.vid, p.pid) != DRIVER_BOARD_USB_ID:
+            continue
+
+        # Linux (e.g. '1-1.2:1.0'), and Windows when not using the FTDI driver: ends in
+        # the USB interface number, which is 0 for port A.
+        loc = p.location
+        if loc and ':' in loc:
+            if loc.rsplit('.', 1)[-1] == '0':
+                first_channel_ports.append(p.device)
+            continue
+
+        # The FTDI driver on Windows appends the channel letter to the serial number.
+        sn = p.serial_number
+        if sn and len(sn) > 1 and sn[-1] in 'ABCD':
+            if sn[-1] == 'A':
+                first_channel_ports.append(p.device)
+            continue
+
+        unknown_channel_ports.append(p.device)
+
+    # Without either of the above, the 4 ports are at least numbered / named in order
+    # (COM ports on Windows, and the A-D suffix on macOS).
+    if len(unknown_channel_ports) == 4:
+        first_channel_ports.append(min(unknown_channel_ports, key=_natural_key))
+
+    elif len(unknown_channel_ports) > 0:
+        warnings.warn('could not tell which of these FT4232H ports is port A of a '
+            f'driver board: {unknown_channel_ports}. pass -p/--port.'
+        )
+
+    return first_channel_ports
+
+
+def arduino_cli_boards():
+    """Returns list of (port, fqbn) for each board arduino-cli recognizes.
+    """
+    board_list_cmd = 'arduino-cli board list --format json'
+    # This will raise error if command fails.
+    boards = json.loads(check_output(board_list_cmd.split()).decode())
+
+    port_fqbns = []
+    for b in boards:
+        try:
+            xs = b['matching_boards']
+            # This changed to above somewhere between versions 0.18.3 and 0.32.2
+            #xs = b['boards']
+        except KeyError:
+            # 'matching_boards' only defined for stuff that is actually real (that has a
+            # FQBN?) it seems. e.g. /dev/ttyS0 on my 20.04 machine doesn't have this.
+            continue
+
+        assert len(xs) == 1
+        x = xs[0]
+
+        # NOTE: I used 'FQBN' before with success and now on one machine the key is
+        # lowercased instead, so just checking both
+        curr_fqbn = x['fqbn'] if 'fqbn' in x else x['FQBN']
+
+        port_fqbns.append((b['port']['address'], curr_fqbn))
+        # This changed to above somewhere between versions 0.18.3 and 0.32.2
+        #curr_port = b['address']
+
+    return port_fqbns
+
+
 def get_port_and_fqbn(port=None, fqbn=None, will_upload=True):
     """
     Returns (port, fqbn). Any passed inputs will be returned unchanged.
 
-    If only one of the inputs is passed, only boards matching that input will
-    be considered.
+    If either input is passed, only boards matching it are considered. Boards
+    arduino-cli recognizes come first. Only if none of those match, port A of a
+    mixing-olfactometer driver board is considered (as an Arduino Mega), since its USB
+    IDs are those of a generic FTDI chip. No ports are opened here.
     """
     # Don't want any of the IOErrors in this case, because only using this
     # function to get the fqbn here. No need to actually communicate with the
@@ -173,68 +273,25 @@ def get_port_and_fqbn(port=None, fqbn=None, will_upload=True):
             # at least to handle the error message here?
             return port, fqbn
 
-    board_list_cmd = 'arduino-cli board list --format json'
-    # This will raise error if command fails.
-    boards = json.loads(check_output(board_list_cmd.split()).decode())
+    def matching(port_fqbns):
+        return [(p, f) for p, f in port_fqbns
+            if (port is None or _same_port(p, port)) and
+            (fqbn is None or _same_fqbn(f, fqbn))
+        ]
 
-    if port is None and fqbn is None:
-        match_str = ''
-    elif port is not None:
-        match_str = f' matching port={port}'
-    elif fqbn is not None:
-        match_str = f' matching fqbn={fqbn}'
-    else:
-        match_str = f' matching port={port} and fqbn={fqbn}'
+    found = matching(arduino_cli_boards())
+    from_driver_board = False
+    if len(found) == 0:
+        found = matching([(p, DRIVER_BOARD_FQBN) for p in driver_board_ports()])
+        from_driver_board = True
 
-    found_fqbn = None
-    found_port = None
-    for b in boards:
-        # TODO do i want to restrict to 'protocol': 'serial'? not sure what else
-        # there is...
-        try:
-            xs = b['matching_boards']
-            # This changed to above somewhere between versions 0.18.3 and 0.32.2
-            #xs = b['boards']
-        except KeyError:
-            # 'matching_boards' only defined for stuff that is actually real (that has a
-            # FQBN?) it seems. e.g. /dev/ttyS0 on my 20.04 machine doesn't have this.
-            continue
+    match_str = ' and '.join(f'{k}={v}' for k, v in (('port', port), ('fqbn', fqbn))
+        if v is not None
+    )
+    if match_str:
+        match_str = f' matching {match_str}'
 
-        assert len(xs) == 1
-        x = xs[0]
-
-        # NOTE: I used 'FQBN' before with success and now on one machine the key is
-        # lowercased instead, so just checking both for now
-        fqbn_key = 'FQBN'
-        for lower in (True, False):
-            curr_fqbn_key = fqbn_key if not lower else fqbn_key.lower()
-            if curr_fqbn_key in x.keys():
-                curr_fqbn = x[curr_fqbn_key]
-                break
-
-        if fqbn is not None and curr_fqbn != fqbn:
-            # TODO maybe log here w/ reason for skipping
-            continue
-
-        curr_port = b['port']['address']
-        # This changed to above somewhere between versions 0.18.3 and 0.32.2
-        #curr_port = b['address']
-        if port is not None and curr_port != port:
-            # TODO maybe log here w/ reason for skipping
-            continue
-
-        if found_port is not None:
-            # TODO could try to continue until end of loop in this case, storing
-            # matching stuff, to print a list of stuff that could be narrowed
-            # down by -p/-f
-            raise IOError(f'found multiple boards{match_str}. ambiguous! '
-                'try explicitly specifying -p/-f.'
-            )
-
-        found_fqbn = curr_fqbn
-        found_port = curr_port
-
-    if found_port is None:
+    if len(found) == 0:
         err_msg = f'no boards found{match_str}'
 
         if not will_upload:
@@ -244,7 +301,22 @@ def get_port_and_fqbn(port=None, fqbn=None, will_upload=True):
 
         raise IOError(err_msg)
 
-    print(f'Detected board {found_fqbn} on port {found_port}')
+    if len(found) > 1:
+        found_str = '\n'.join(f'{p} ({f})' for p, f in found)
+        raise IOError(f'found multiple boards{match_str}:\n{found_str}\n'
+            'pass -p/--port (and/or -f/--fqbn) to pick one.'
+        )
+
+    found_port, found_fqbn = found[0]
+    board_str = 'driver board (as ' if from_driver_board else 'board '
+    print(f'Detected {board_str}{found_fqbn}{")" if from_driver_board else ""} on '
+        f'port {found_port}'
+    )
+
+    if port is not None:
+        found_port = port
+    if fqbn is not None:
+        found_fqbn = fqbn
 
     # TODO maybe also parse list of cores and check core of board is supported
     # (mostly so i could also consider installing the missing core at runtime,

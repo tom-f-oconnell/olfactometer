@@ -344,11 +344,16 @@ pip install .
 #### Running
 The `-u` flag is only needed on the first run, or after changing the firmware.
 ```
-olf -p <COM-port-of-your-Arduino> -u <config-file>
+olf -u <config-file>
 ```
 
-If you are not using the Docker version and you are unsure which port your
-Arduino is on, you can run:
+The Arduino (or the [mixing-olfactometer](https://github.com/ejhonglab/mixing-olfactometer)
+driver board) is found by itself, if it is the only one connected. Otherwise, pick one
+with `-p <port>` (and/or `-f <FQBN>`, e.g. `-f arduino:avr:mega`, if only one is of that
+kind). The driver board is only used if no Arduino that `arduino-cli` recognizes matches.
+Finding it only reads USB names, and opens no port.
+
+To see which ports your Arduinos are on, you can run:
 ```
 arduino-cli board list
 ```
