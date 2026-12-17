@@ -9,10 +9,8 @@ setup(
         # For nanopb (does it not refer to them though? this might have just been when I
         # was using the submodule, rather than the one also in install_requires
         # below...)
-        # TODO delete if unused (same w/ nanopb submodule)
-        #
-        # >=5.29.6 for security fixes. Python code is generated w/ the protoc in
-        # grpcio-tools, so it matches this version.
+        # For olf_pb2 (generated from olf.proto by the protoc in grpcio-tools, so it
+        # matches this version). >=5.29.6 for security fixes.
         'protobuf>=5.29.6',
         'grpcio-tools',
 
@@ -36,8 +34,7 @@ setup(
 
         'pyperclip',
 
-        # TODO replace w/ platformdirs (community maintained fork of appdirs)
-        'appdirs',
+        'platformdirs',
 
         # for reading single characters without the Enter press builtin input(...)
         # requires. only tried 4.0.5
@@ -72,19 +69,6 @@ setup(
             'olf-version-str=olfactometer:version_str',
         ],
     },
-    # TODO will including stuff above package dir prevent some things from
-    # working? like building a wheel?
-    # Seems to work with python==3.6.9 pip==20.2.2 setuptools==39.0.1
-    # Everything gets copied into the venv site-packages, but this has the
-    # negative side effect of making 'firmware' importable (though nothing can
-    # be done with it).
-    # This also seems to require (just via leaving it unspecified),
-    # include_package_data=False.
-    # editable (-e) pip install does NOT seem to place these correctly
-    # (they aren't in the same site-packages path at least...)
-    # Though pkg_resources.resource_filename('olfactometer', 'olf.proto') gives
-    # a path under the 'olfactometer' site-packages directory, which does not
-    # exist...
     package_data={
         'olfactometer': [
             'olf.proto',
@@ -92,11 +76,6 @@ setup(
             'firmware/olfactometer/*',
             # Built by CI (.github/workflows/firmware.yml)
             'firmware/prebuilt/*.hex',
-
-            # TODO could also try to install the nanopb generator from the
-            # submodule version we have, but i'm leaning towards just using the
-            # pypi nanopb, to not have to mess with that too much. could pin
-            # version if necessary. (implemented using pypi version)
 
             # nanopb doesn't seem to include a full fledged protoc generator, so
             # we still need that non-Python dependency.

@@ -14,23 +14,15 @@ FROM python:3.6.11-slim-buster
 # target (e.g. setup_arduino_cli.sh).
 ENV OLFACTOMETER_IN_DOCKER=0
 
-# TODO experiment w/ fewer RUN statements their effect on final image size.
-# some conflicting info online. https://stackoverflow.com/questions/39223249
 
 # This seems to install libprotoc 3.6.1
 RUN apt-get update -y && apt-get install protobuf-compiler -y
 
-# TODO how important is it to apt update && apt upgrade (for security reasons,
-# or what have you)? very exposed if just using a local python app?
 
 # So the relative paths to [test_]requirements.txt work, as well as so some
 # assumptions in setup_arduino-cli.sh are satisfied.
 WORKDIR /olfactometer
 
-# TODO TODO honestly, should probably just compile to [all of?] my planned
-# targets in advance?
-# TODO maybe find some avr-gcc docker base image? (though probably couldn't use
-# arduino-cli then... but maybe that's for the best)
 COPY setup_arduino-cli.sh .
 # So this step seems to increase the size from 170MB to 505MB (by far largest)
 # The /root/.arduino15/packages/arduino/tools/avr-gcc directory is itself 215M,
@@ -48,10 +40,6 @@ RUN ./setup_arduino-cli.sh
 #COPY *requirements.txt ./
 #RUN pip install -r requirements.txt && pip install -r test_requirements.txt
 
-# TODO any real way to just have changes to setup.py requirements
-# invalidate the 'pip install .' step, and have changes to the code not trigger.
-# The issue as i see it, is that i think i need to copy all the code before
-# "pip install ." (i'm not 100% clear it's not cached in some way...)
 
 # This might also copy the stuff we already copied above, but that's a small
 # price to pay for the simplicity of not explicitly copying everything else,
@@ -64,25 +52,15 @@ COPY . .
 WORKDIR /olfactometer/olfactometer
 RUN protoc --python_out=. olf.proto
 
-# TODO did this pip install (in the second of two builds, without clearing
-# anything) actually manage to use some kind of pip cache? (olfactometer.py
-# changed, so i would have thought it'd completely redo the pip install, but it
-# seemed faster?)
 WORKDIR /olfactometer
 RUN pip install .
 
-# TODO some way to make this argument required?
-# https://vsupalov.com/docker-build-pass-environment-variables/
 ARG version_str
 ENV OLFACTOMETER_VERSION_STR=$version_str
 
-# TODO also do the nanopb generation stuff + setting up arduino libraries in
-# here? (maybe call one of my own functions for this?)
 
 # TODO TODO run nanopb tests (and any of mine, if i make them...), and maybe use
 # the healthcheck command or whatever it was called to do that?
-# TODO and maybe pip uninstall test_requirements.txt after, if at build time
-# only?
 
 # Otherwise print and warnings.warn both seem to just output everything at the
 # end.

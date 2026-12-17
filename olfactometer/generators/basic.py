@@ -35,16 +35,13 @@ post_pulse_s: 11
 """
 # TODO probably support a `pin` key for each odor (perhaps allowed+required iff
 # an additional top-level `randomize_pins2odors: False` or something is present)
-# TODO similarly, maybe allow not randomizing the balance pin, to be less
-# annoying about swapping stuff out (or not randomizing beyond first expt in a
-# series? probably don't want to go so far as to cache which pin(s) they are
-# across runs of this though...)
 
 import random
 import warnings
 from copy import deepcopy
 from typing import Any, Dict, Union
 
+from olfactometer import util
 from olfactometer.generators import common
 
 
@@ -60,16 +57,19 @@ def get_pin_for_odor(pins2odors: Dict[int, Dict[str, Any]], odor: Union[dict, st
     pin = None
     for p, pin_odor in pins2odors.items():
         # == won't behave as we want here, hence the custom equality checking fn
-        # TODO provide example of equality not doing what i want?
+        # == would also compare extra keys (e.g. abbrev, alias, other metadata), which can differ
+        # between repeated entries of one odor. odors_equal only compares name / log10_conc.
         if (type(odor) is dict and common.odors_equal(odor, pin_odor)) or (
             'alias' in pin_odor and pin_odor['alias'] == odor):
 
             pin = p
             break
 
-    # TODO separate error message depending on whether it was an alias or odor dict that
-    # wasn't found?
-    assert pin is not None
+    if pin is None:
+        if type(odor) is str:
+            raise ValueError(f'no odor with alias {odor!r}')
+        raise ValueError(f'no pin found for odor {odor}')
+
     return pin
 
 
@@ -84,7 +84,6 @@ def is_co2(odor: Dict[str, Any]) -> bool:
 # TODO add option to ignore odors from a list of other configs (+thread thru to olf
 # CLI) (e.g. so that i don't do diagnostics in remy's megamat panel)?
 def make_config_dict(generator_config_yaml_dict):
-    # TODO doc the minimum expected keys of the YAML
     """
     Args:
     generator_config_yaml_dict (str): dict of parsed contents of YAML
@@ -131,6 +130,20 @@ def make_config_dict(generator_config_yaml_dict):
           fitting on the manifolds, nor towards the `air_mix` limit of one component
           per manifold.
 
+      - 'fit_into_one_manifold_if_possible' (optional, defaults to True)
+        - Always False if any odors are `air_mix` entries.
+
+      - 'randomly_split_odors_into_runs' (optional, defaults to True)
+        - Only used if there are more odors than valves, so they are split across
+          several runs. If False, odors are split in the order they are listed.
+
+      - 'consecutive_repeats' (optional, defaults to True)
+        - If True, each odor is presented `n_repeats` times in a row. If False, as
+          `n_repeats` blocks, each with every odor once.
+
+      - 'independent_block_shuffles' (optional, defaults to True)
+        - Only used if 'consecutive_repeats' is False. If True, each block is in a
+          different random order. If False, all blocks are in the same random order.
     """
     data = generator_config_yaml_dict
 
@@ -141,8 +154,6 @@ def make_config_dict(generator_config_yaml_dict):
     # assembly (more strain on some of the parts. i should probably just remake them w/
     # longer tubing / diff spacing tho...)?
 
-    # TODO just delete single_manifold return value (the 3rd returned arg) from def of
-    # common.get_available_pins? can always check set of pins2balances.values()...
     available_valve_pins, pins2balances, single_manifold = common.get_available_pins(
         data, generated_config_dict
     )
@@ -188,9 +199,6 @@ def make_config_dict(generator_config_yaml_dict):
                 'separate runs)'
             )
 
-        # TODO should it be an error if this is False, but randomize_presentation_order
-        # is True?
-        #
         # If False, will split odors based on original order in list.
         randomly_split_odors_into_runs = data.get('randomly_split_odors_into_runs',
             True
@@ -199,12 +207,13 @@ def make_config_dict(generator_config_yaml_dict):
 
         # NOTE: as-is, this would currently also fail in have_air_mixes=True case
         #
-        # TODO why did i impose this? i guess we might either get the same odor twice in
-        # a recording? or if we are specifying it twice, it's probably because the
-        # specific order or important? change error message to reflect that?
-        assert len(unique_odors) == len(odors_in_order), ('multiple blocks of one odor '
-            'not supported when n_odors > len(available_valve_pins)'
-        )
+        # (otherwise one odor could end up in several runs, or twice in one, and the
+        # order the odors were listed in could not be kept)
+        if len(unique_odors) != len(odors_in_order):
+            raise ValueError('listing an odor more than once is not supported when odors '
+                'must be split across runs (more odors than available valves). use '
+                'n_repeats instead.'
+            )
         unique_odors = list(unique_odors)
         if randomly_split_odors_into_runs:
             random.shuffle(unique_odors)
@@ -235,8 +244,6 @@ def make_config_dict(generator_config_yaml_dict):
     fit_into_one_manifold_if_possible = data.get('fit_into_one_manifold_if_possible',
         True
     )
-    # TODO doc that this defaults to False in have_air_mixes case?
-    # (or warn/err in one of unset/explicitly-True cases?)
     if have_air_mixes:
         # would just be more work to support
         fit_into_one_manifold_if_possible = False
@@ -323,9 +330,6 @@ def make_config_dict(generator_config_yaml_dict):
     else:
         # The YAML dump downstream (which SHOULD include this data) should sort the
         # keys by default (just for display purposes, but still what I want).
-        # TODO maybe still re-order (by making a new dict and adding in the order i
-        # want), because sort_keys=True default also re-orders some other things i
-        # don't want it to
         pins2odors = {p: o for p, o in zip(odor_pins, manifold_odors)}
 
     assert pins2odors is not None
@@ -334,13 +338,10 @@ def make_config_dict(generator_config_yaml_dict):
         pins2odors[co2_pin] = co2_odor
 
     randomize_presentation_order_key = 'randomize_presentation_order'
-    # TODO refactor to some bool parse fn in common/above?
     if randomize_presentation_order_key in data:
         randomize_presentation_order = data[randomize_presentation_order_key]
         assert randomize_presentation_order in (True, False)
     else:
-        # TODO why special case len(odors_in_order) == 1 anyway? won't randomization do
-        # nothing there anyway? remove?
         if len(odors_in_order) > 1:
             warnings.warn(f'defaulting to {randomize_presentation_order_key}'
                 '=True, since not specified in config'
@@ -368,14 +369,10 @@ def make_config_dict(generator_config_yaml_dict):
     # of times each odor will be presented.
     n_repeats = data.get('n_repeats', 1)
 
-    # TODO refactor? also, if i make an Odor class w/ a meaningful hash, could simplify
-    # this (as well as similar code in common.get_odors)
     trial_pins_norepeats = []
     for o in odors_in_order:
         if not common.is_air_mix(o):
-            # TODO also want types in here to be list now, for consistency w/ air_mix
-            # case below?
-            trial_pins_norepeats.append(get_pin_for_odor(pins2odors, o))
+            trial_pins_norepeats.append([get_pin_for_odor(pins2odors, o)])
         else:
             component_aliases = o[common.air_mix_key]
             # we have already checked that, when generating pins2odors above, all mix
@@ -405,8 +402,6 @@ def make_config_dict(generator_config_yaml_dict):
         independent_block_shuffles = data.get(block_shuffle_key, True)
 
         trial_pins = []
-        # TODO better err message if YAML has `consecutive_repeats: True`, but doesn't
-        # specify this (to True, i think). currently getting UnboundLocalError.
         if independent_block_shuffles:
             for _ in range(n_repeats):
                 curr_block_shuffle = random.sample(trial_pins_norepeats,
@@ -421,8 +416,8 @@ def make_config_dict(generator_config_yaml_dict):
             for _ in range(n_repeats):
                 trial_pins.extend(block_shuffle)
 
-    # air mix entries will now already be list-of-ints in trial_pins
-    trial_pinlists = [[p] if type(p) is int else p for p in trial_pins]
+    # (lists are shared between repeats, so copying before any are modified)
+    trial_pinlists = [list(pl) for pl in trial_pins]
 
     if co2_odor is not None and not compensate_co2_flow:
         # co2_pin has no balance, so we only add it back after adding balance pins
@@ -450,10 +445,6 @@ def make_config_dict(generator_config_yaml_dict):
             trial_pinlists, pins2balances
         )
 
-    # TODO test mixing-with-co2 w/ more odors than can fit on one manifold? (currently
-    # fails w/ expected RuntimeError) (could only work for mixing with CO2, not for
-    # mixing arbitrary combinations of odors. would require one dummy valve per
-    # manifold.)
     if co2_odor is not None and compensate_co2_flow:
         curr_co2_pins = [p for p, o in pins2odors.items() if is_co2(o)]
         assert len(curr_co2_pins) == 1
@@ -463,16 +454,13 @@ def make_config_dict(generator_config_yaml_dict):
         # but should output either loose into box (which would be unlikely to be
         # perceived), or directed to vent funnel via a loose coupling.
         co2_air_compensation_odor = {
-            'name': 'air for co2-mixture compensation (leave disconnected)',
+            'name': util.CO2_AIR_COMPENSATION_NAME,
             'log10_conc': 0,
         }
         pins2odors[curr_co2_pin] = co2_air_compensation_odor
         pins2odors[co2_pin] = co2_odor
 
         assert not any([co2_pin in pl for pl in pinlist_at_each_trial])
-        # TODO disable warning about PinSequence having unequal length groups, either
-        # generally, or specifically for these cases (just warning in _DEBUG case
-        # anyway, so fine to leave)
         pinlist_at_each_trial = [pl + [co2_pin] if curr_co2_pin in pl else pl
             for pl in pinlist_at_each_trial
         ]

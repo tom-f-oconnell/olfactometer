@@ -1,12 +1,5 @@
 #!/usr/bin/env bash
 
-# TODO maybe all protobuf stuff should be generated in advance, and only the
-# outputs baked into the docker image? only might need to compile to different
-# arduino-cli targets using the deployed docker image, right?
-
-# TODO maybe "git submodule init / update" here (in an idempotent way, and
-# probably don't want to bump version of nanopb each time), in case not done on
-# clone?
 
 # NOTE: you should be able to use .custom_build_dockerignore as a normal
 # .dockerignore, but I called it something different so we can generate 
@@ -56,10 +49,6 @@ if ! [ -x "$(command -v olf-version-str)" ]; then
     exit 1
 fi
 
-# TODO TODO TODO probably have this fail if it's upload.no_clean_hash_str,
-# rather than a git hash, because otherwise docker image will only be usable w/
-# -a flag, which is only intended for debugging. maybe make flag for
-# olf-version-str that will fail in that case.
 _version_str="`olf-version-str`"
 if ! [ $? -eq 0 ]; then
     echo "olf-version-str failed!" >&2

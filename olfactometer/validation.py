@@ -46,24 +46,12 @@ def validate_port(port):
     if type(port) is not str:
         raise ValueError('port not a str. did you pass it with -p?')
 
-    # TODO TODO don't i have some code to detect port (at least in dev install
-    # case?)? is that just in upload.py? not used here? i don't see anything
-    # like that used to define port below...
     if port.endswith('.yaml') or port.endswith('.json'):
         raise ValueError('specify port after -p. currently this seems to be the'
             'config file path.'
         )
 
-    # TODO actually check against what ports the system could have somehow?
 
-
-# TODO TODO figure out max pulse feature size (micros overflow period, i think,
-# divided by 2 [- 1?]?). check none of  [pre/post_]pulse_us / pulse_us are
-# longer
-# TODO rename 'settings' in the protobuf definition and in all references to be
-# more spefific? in a way, everything in the AllRequiredData object is a
-# setting... and it also might be nice to name the fn that validates
-# AllRequiredData as validate_firmware_settings or something
 def validate_settings(settings, **kwargs):
     """Raises ValueError if invalid settings are detected.
     """
@@ -100,20 +88,7 @@ def validate_pin_sequence(pin_sequence, warn=True):
             f'({gc} > {mc})'
         )
 
-    # TODO delete?
-    if _DEBUG and warn:
-        glens = {len(g.pins) for g in pin_sequence.pin_groups}
-        if len(glens) > 1:
-            # TODO don't do this if we have some odors presented alone as well as some
-            # air mixtures? (doesn't really matter since just warning in _DEBUG case
-            # anyway)
-            warnings.warn(f'PinSequence has unequal length groups ({glens})')
 
-
-# TODO might want to require communication w/ arduino here somehow?
-# or knowledge of which arduino's are using which pins?
-# (basically trying to duplicated the pin_is_reserved check on the arduino side,
-# on top of other basic bounds checking)
 def validate_pin(pin):
     """Raises ValueError in many cases where pin would fail on Arduino side.
 
@@ -127,15 +102,13 @@ def validate_pin(pin):
         raise ValueError('pin must be positive')
     elif pin in (0, 1):
         raise ValueError('pins 0 and 1 and reserved for Serial communication')
-    # TODO can the arduino mega analog input pins also be used as digital
-    # outputs? do they occupy the integers just past 53?
-    # Assuming an Arduino Mega, which should have 53 as the highest valid
-    # digital pin number (they start at 0).
+    # Assuming an Arduino Mega. Its analog pins A0-A15 (54-69) could also be digital
+    # outputs, but no valves are driven from them (pressure sensors are on A0/A1), so they
+    # are rejected here.
     elif pin > 53:
         raise ValueError('pin numbers >53 invalid')
 
 
-# TODO why do i have this taking **kwargs again?
 def validate_pin_group(pin_group, **kwargs):
     """Raises ValueError if invalid pin_group is detected.
     """
@@ -153,7 +126,6 @@ def validate_pin_group(pin_group, **kwargs):
         validate_pin(p)
 
 
-# TODO rename to _full_name... if i end up switching to that one
 # Each function in here should take either **kwargs (if no potential warnings)
 # or warn=True kwarg. They should return None and may raise ValueError.
 _name2validate_fn = {
@@ -173,13 +145,7 @@ def validate_protobuf(msg, warn=True, _first_call=True):
         return
 
     try:
-        # TODO either IsInitialized or FindInitializationErrors useful?
-        # latter only useful if former is False or what? see docs
-        # (and are the checks that happen in parsing redundant with these?)
-        # TODO i assume UnknownFields is checked at parse time by default?
 
-        # TODO remove any of the following checks that are redundant w/ the
-        # (from json) parsers
         if not msg.IsInitialized():
             raise ValueError()
 
@@ -229,9 +195,6 @@ def validate_flow_setpoints_sequence(flow_setpoints_sequence, warn=True):
         curr_trial_setpoint_sum = 0.0
         for one_controller_setpoint in trial_setpoints:
 
-            # TODO am i actually setting flows in terms of sccm (thats a unit of mass
-            # flow, right?) does it depend on hardware settings? as i commented
-            # elsewhere, is it possible to set flows in volumetric units?
             if 'sccm' not in one_controller_setpoint:
                 raise ValueError('sccm must be set for each trial, for each flow '
                     'controller'
@@ -317,7 +280,6 @@ def validate_config_dict(config_dict, warn=True):
     # of the possible config problems when adding flow controller support for
     # now
     if flow_setpoints_sequence_key in config_dict:
-        # TODO test this w/ actual valid input to enable follow_hardware_timing
         settings = config_dict['settings']
         if settings.get('follow_hardware_timing', False):
             # (because we don't know how long the trials will be in this case,

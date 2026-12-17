@@ -28,11 +28,6 @@ def main():
         print(f)
     print()
 
-    # TODO TODO was arduino:avr:nano:cpu=atmega328 a valid input? it's not
-    # generated in above right? try it manually / figure out how to enumerate
-    # meaningfully distinct CPUs? (re: some troubleshooting w/ Han, when a board
-    # with [i think] this fqbn erred on his /dev/ttyUSB0)
-
     '''
     fqbns = [
         'arduino:avr:mega',
@@ -46,16 +41,6 @@ def main():
     for f in fqbns:
         print(f'{f}: ', end='')
         try:
-            # TODO maybe refactor to re-use sketch / library directories, to
-            # avoid needing to recreate them for each build? do want the
-            # directories w/ build artifacts to be clean for each though...
-            # TODO add options inside upload.py to make this complete silent?
-            # TODO maybe run as subprocess so i can run verbose, capture output
-            # while compiling, and show it / store it somewhere? or refactor so
-            # that there's an option for the stuff doing the compiling to
-            # capture the output during its own internal subprocess call?
-            # TODO maybe add a means of also capturing / flagging warnings
-            # during compilation
             upload_main(fqbn=f, dry_run=True)
             succeeded.append(f)
         except RuntimeError:

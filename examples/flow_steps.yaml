@@ -39,12 +39,6 @@ pin_sequence:
   - pins: [40]
 
 
-# TODO may be easier to be clear on achievable precision if we require inputs to
-# be strings? or prevent parser from converting to numbers? or just figure out
-# intended precision somehow (always possible?)?
-# TODO allow specifying offset before trial when flow should be changed?
-# (idk... cause would i want it to overlap w/ last trial or add time?)
-
 # This is optional, but if it's specified, it must be the same length as
 # pin_sequence.pin_groups above.
 flow_setpoints_sequence:

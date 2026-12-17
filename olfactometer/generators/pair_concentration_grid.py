@@ -43,9 +43,6 @@ post_pulse_s: 11
 # some point... it's pretty niche. unless it has enough use just as an
 # example...
 
-# TODO delete after refactoring debug stuff
-import os
-#
 import random
 from copy import deepcopy
 import warnings
@@ -53,17 +50,10 @@ import warnings
 from olfactometer.generators import common
 
 
-# TODO may end up wanting to add support for changing the concentration range
-# for particular odors. probably make global parameters mutually exclusive w/
-# any of those, and have each odor's range specified explicitly if any are, to
-# avoid ambiguity about which numbers apply.
-
 # TODO left pad ints up to max num digits used (for case where multple YAMLs are
 # written, and each has a number in their name), so printing out sorted by name
 # lists them in order
 
-# TODO and maybe also print how many trials / time for that file? (move this
-# todo to write_sequence or something)
 
 def make_config_dict(generator_config_yaml_dict):
     """
@@ -87,9 +77,6 @@ def make_config_dict(generator_config_yaml_dict):
     common_generated_config_dict = common.parse_common_settings(data)
 
     global_log10_concentrations = data['global_log10_concentrations']
-    # TODO update this + all code that uses it if i want to allow odor specific
-    # log10_concentrations key to have values of length different from
-    # global_log10_concentrations (currently enforced in get_odor_concs)
     n_concentrations = len(global_log10_concentrations)
 
     solvent_during_concentration_ramps = data.get(
@@ -103,12 +90,7 @@ def make_config_dict(generator_config_yaml_dict):
 
     odor_pairs = data['odor_pairs']
 
-    # TODO maybe also support including multiple pairs in one recording,
-    # if we have enough available pins (on each manifold)
 
-    # TODO TODO better error message if config seems to be expecting separate
-    # hardware config, but it's not set up correctly (and thus one of the
-    # asserts about having some of the required keys fails in here)
     available_valve_pins, pins2balances, single_manifold = \
         common.get_available_pins(data, common_generated_config_dict)
 
@@ -118,10 +100,6 @@ def make_config_dict(generator_config_yaml_dict):
         # don't want to worry about cases with more manifolds for now
         assert len(set(pins2balances.values())) == 2
 
-        # TODO could maybe refactor stuff below to operate directly on outputs
-        # and depend less on single_manifold to branch...
-        # now i'm just re-extracting these from the config data, just as
-        # get_available_pins is doing
         available_group1_valve_pins = data['available_group1_valve_pins']
         available_group2_valve_pins = data['available_group2_valve_pins']
         group1_balance_pin = data['group1_balance_pin']
@@ -147,9 +125,10 @@ def make_config_dict(generator_config_yaml_dict):
         if type(odor) is str:
             name = odor
 
-        elif type(odor) is dict:
-            # TODO why would i not just do odor['name'] ???
+        elif type(odor) is dict and 'name' in odor:
+            name = odor['name']
 
+        elif type(odor) is dict:
             # requires that this dict returns items in same order as in YAML,
             # where odor name will be first
             name, value = list(odor.items())[0]
@@ -218,13 +197,14 @@ def make_config_dict(generator_config_yaml_dict):
 
                 odor_dict['name'] = first_key
 
-            odor.pop('log10_concentrations')
+            odor.pop('log10_concentrations', None)
 
         return odor_dict
 
     def min_odor_dict(odor_dict):
         min_keys = ['name', 'log10_conc']
-        return {k: odor_dict[k] for k in min_keys}
+        # (solvent has no log10_conc)
+        return {k: odor_dict[k] for k in min_keys if k in odor_dict}
 
     def odor_dict_at_conc(odor, conc):
         """
@@ -239,7 +219,6 @@ def make_config_dict(generator_config_yaml_dict):
         return odor
 
 
-    # TODO refactor so loop body is just a function call?
     generated_config_dicts = []
     for pair in odor_pairs:
         generated_config_dict = deepcopy(common_generated_config_dict)
@@ -271,10 +250,6 @@ def make_config_dict(generator_config_yaml_dict):
             # Doing it this way, with just one additional solvent vial, assumes
             # all solvents are the same (assuming we care about this
             # background).
-            # NOTE: as long as there is are trial[s] included that present just
-            # this solvent by itself, the lengths of the pin lists in the
-            # pin_sequence will be uneven, and that warning will get triggered
-            # at run time, but it can be ignored
             odor_vials = [{'name': 'solvent'}]
 
             for odor in (odor_dict1, odor_dict2):
@@ -336,11 +311,8 @@ def make_config_dict(generator_config_yaml_dict):
         randomize_first_ramped_odor = data['randomize_first_ramped_odor']
         assert randomize_first_ramped_odor in (True, False)
 
-        # TODO modify so only the keys used below (in get_vial) are included, or
-        # modify get_vial so the match works despite any extra keys (just
-        # converting all .items() to tuple will make the matches sensitive to
-        # this extra information)
-        # Just for use within this generator.
+        # Just for use within this generator. Only the keys in min_odor_dict, to match
+        # get_vial_tuple despite any other keys odors have.
         vials2pins = {tuple(min_odor_dict(o).items()): p for p, o in pins2odors.items()}
         def get_vial_tuple(name, log10_conc=None):
             if single_manifold and log10_conc is None:
@@ -369,16 +341,12 @@ def make_config_dict(generator_config_yaml_dict):
         # of concentrations).
         n1, n2 = odor_name_order
 
-        # TODO choose diff variable names for either these / odor<n>_log10_concs / both,
-        # to be more clear on how they actually differ
         odor1_concentrations = (None,) + tuple(sorted(odor_name2log10_concs[n1]))
         odor2_concentrations = (None,) + tuple(sorted(odor_name2log10_concs[n2]))
 
         # seems to follow the the column order i want if i use this inequality,
         # rather than i <= j. reversing the variables in each loop (for j -> for
         # i) would probably have the same effect.
-        # TODO is the reversal of i, j in the tuples an error in non-square input case?
-        # (or in general...)
         index_tuple_lists = [[(i, j)] if i == j else [(i, j), (j, i)]
             for i in range(len(odor1_concentrations))
             for j in range(len(odor2_concentrations)) if j <= i
@@ -387,9 +355,6 @@ def make_config_dict(generator_config_yaml_dict):
         # stuff symmetric across the diagonal at each off-diagonal step)
         pair_conc_index_order = [x for xs in index_tuple_lists for x in xs]
 
-        # TODO refactor to use lengths of each list separately, instead of
-        # n_concentrations (though currently i do check custom conc ranges have same
-        # length as global [-5, -4, -3] in my current config)
 
         # The '+ 2 * n_concentrations' is for the single-odor case (where the
         # other is zero concentration, and instead the solvent valve is
@@ -407,69 +372,10 @@ def make_config_dict(generator_config_yaml_dict):
                 curr_ramp_idx = pair_conc_index_order.index((i, 0))
                 assert pair_conc_index_order[curr_ramp_idx + 1] == (0, i)
 
-                # TODO TODO test in single manifold case. this might have a different
-                # form there
                 pair_conc_index_order.insert(curr_ramp_idx + 1, (0, 0))
 
         if reverse:
             pair_conc_index_order = pair_conc_index_order[::-1]
-
-        # TODO delete / refactor
-        if 'OLFACTOMETER_DEBUG' in os.environ:
-            from pprint import pprint
-            import matplotlib.pyplot as plt
-            import numpy as np
-
-            print(f'{odor1_concentrations=}')
-            print(f'{odor2_concentrations=}')
-
-            print('index_tuple_lists:')
-            pprint(index_tuple_lists)
-
-            print('pair_conc_index_order:')
-            pprint(pair_conc_index_order)
-
-            fig, ax = plt.subplots()
-            mat = (np.nan *
-                np.empty((len(odor1_concentrations), len(odor2_concentrations)))
-            )
-            ax.matshow(mat)
-
-            for order_idx, (i, j) in enumerate(pair_conc_index_order):
-                mat[i, j] = order_idx + 1
-            print(mat)
-
-            for (i, j), z in np.ndenumerate(mat):
-                ax.text(j, i, '{:.0f}'.format(z), ha='center', va='center')
-
-            def ticklabels(concs):
-                return [('solvent' if x is None else str(x)) for x in concs]
-
-            yticklabels = ticklabels(odor1_concentrations)
-            print(f'{yticklabels=}')
-            ax.set_yticklabels(yticklabels)
-            ax.set_yticks(range(len(odor1_concentrations)))
-            ax.set_ylabel(n1)
-
-            xticklabels = ticklabels(odor2_concentrations)
-            print(f'{xticklabels=}')
-            ax.set_xticklabels(xticklabels)
-            ax.set_xticks(range(len(odor2_concentrations)))
-            ax.set_xlabel(n2)
-            ax.xaxis.set_label_position('top')
-            ax.xaxis.set_ticks_position('top')
-
-            # TODO get the grid to have matrix value text centered in each cell but also
-            # have ticklabels centered along each axis (now ticklabels want to be on
-            # grid)
-            #ax.set_yticks([x + 0.5 for x in range(len(odor1_concentrations))])
-            #ax.set_xticks([x + 0.5 for x in range(len(odor2_concentrations))])
-            #ax.grid()
-
-            # TODO why does serial.Serial opening seem to complain about /dev/ttyACM0
-            # being busing if i don't comment this...?
-            #plt.show()
-        #
 
         del index_tuple_lists
 
@@ -494,7 +400,6 @@ def make_config_dict(generator_config_yaml_dict):
             p1 = vials2pins[o1]
             p2 = vials2pins[o2]
 
-            # TODO maybe also use common.add_balance_pins here?
 
             # Converting to a set first because if p1 == p2 (should only be
             # relevant in the (0,0) case when all odors are on the same
@@ -545,37 +450,5 @@ def make_config_dict(generator_config_yaml_dict):
 
         generated_config_dicts.append(generated_config_dict)
 
-    # TODO check log10_conc: None (-> 'null' in YAML) gets parsed correctly back
-    # to None during a round trip
 
-    # TODO want to squeeze output if list is only length 1?
     return generated_config_dicts
-
-
-# TODO delete / change to something that takes arbitrary input for testing /
-# standalone use. latter only would make sense if not centralizing the
-# standalone generator use support (building on assumption they all return YAML
-# dicts, etc)
-if __name__ == '__main__':
-    import yaml
-
-    generator_config_yaml_fname = \
-        '/home/tom/src/tom_olfactometer_configs/pair_concentration_grid.yaml'
-
-    with open(generator_config_yaml_fname, 'r') as f:
-        yaml_dict = yaml.safe_load(f)
-
-    generated_config_dict = make_config_dict(yaml_dict)
-
-    from pprint import pprint
-    pprint(generated_config_dict)
-
-    if type(generated_config_dict) is dict:
-        print('\n' + '#' * 80)
-        print(yaml.dump(generated_config_dict))
-    else:
-        for yaml_dict in generated_config_dict:
-            assert type(yaml_dict) is dict
-            print('\n' + '#' * 80)
-            print(yaml.dump(yaml_dict))
-

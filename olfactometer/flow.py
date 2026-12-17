@@ -16,17 +16,12 @@ from olfactometer import util, _DEBUG
 from olfactometer.generators import common
 
 
-# TODO use alicat mock.py contents to allow testing (if _DEBUG) flow stuff w/o flow
-# controllers connected
-
 # Hardware config doesn't specify ports/addresses for flow controllers.
 class FlowHardwareNotConfigured(Exception):
     pass
 
 # Configured but not found at specified port/address.
 #
-# TODO rename to something like PortNotFoundForAddress?
-# (or actually use the error in cases where they can't be opened based on ports too)
 class FlowHardwareNotFound(IOError):
     pass
 
@@ -35,15 +30,12 @@ flow_setpoints_sequence_key = 'flow_setpoints_sequence'
 # Saved in generated configs, so pressures can be checked when running them.
 odor_pins2mfc_ids_key = 'odor_pins2mfc_ids'
 
-# TODO specify whether they should be integer or str (former i think?)
-#
-# Must be set to iterable of tuples of (vendor ID, product ID) (for USB-to-serial
-# adapters that you know *only* could have MFCs or *NON-sensitive* equipment).
+# Must be set to iterable of (vendor ID, product ID) pairs of ints (e.g. [0x0403, 0x6001]
+# in YAML), for USB-to-serial adapters that you know *only* could have MFCs or
+# *NON-sensitive* equipment.
 #
 # We only search whitelisted interfaces so we don't send serial data to other equipment
 # (like the expensive laser) which could do something unexpected given the same input.
-# TODO update hardware config validation to also check these are in the right format
-# (and that they are in the range for USB ids too, ideally)
 safe_usb_ids_key = 'safe_usb_ids_to_check_for_mfcs'
 
 # Serial port that all flow controllers share (each answering to its own address), e.g.
@@ -62,15 +54,11 @@ read_timeout_s = 0.1
 _address2port = dict()
 _whitelist_ports = set()
 def find_port_for_controller_address(address, safe_usb_ids_to_check_for_mfcs=None,
-    unsafe=False, _last_port=None):
+    _last_port=None):
     """
     Raises FlowHardwareNotFound if no flow controller can be found with this address.
     """
-    # TODO just raise FlowHardwareNotConfigured probably (as if ID for a manifold's flow
-    # controller was left out of hardware config)
-    if safe_usb_ids_to_check_for_mfcs is None and not unsafe:
-        # TODO mention that unsafe=True can be set? or just delete if not?
-        # if former, thread thru fns that call this...
+    if safe_usb_ids_to_check_for_mfcs is None:
         raise ValueError('flow.safe_usb_ids_to_check_for_mfcs must be set in order to '
             'reference flow controllers by address (rather than by port). adding a list'
             f" like '{safe_usb_ids_key}: [[<vendor ID #1>, <product ID #1>]'"
@@ -183,18 +171,17 @@ def open_alicat_controller(mfc_id=None, *, port=None, address=None, id_type=None
                 _last_port=_last_port
             )
 
-        # TODO also handle an IOError here? similar questions to below. or are we
-        # essentially guaranteed to be able to open it, having passed the
-        # find_port_for_controller_address call above?
         c = FlowController(port=port, address=address, timeout=read_timeout_s)
 
     elif id_type == 'port':
-        # TODO TODO what happens if something else is connected to this port?
-        # what about if nothing is? can have failure of either map to the same
-        # FlowHardwareNotFound error? or should i have a separate error for that?
-        # maybe i should only support addresses rather than ports, esp if i can't tell
-        # if things are connected in that case?
-        c = FlowController(port=port, timeout=read_timeout_s)
+        # Missing port, or nothing (or something else) answering on it, are both
+        # FlowHardwareNotFound, as for controllers referenced by address.
+        try:
+            c = FlowController(port=port, timeout=read_timeout_s)
+        except (OSError, ValueError) as err:
+            raise FlowHardwareNotFound(f'could not open flow controller on {port}: '
+                f'{err}'
+            ) from err
 
     atexit.register(c.close)
 
@@ -202,23 +189,20 @@ def open_alicat_controller(mfc_id=None, *, port=None, address=None, id_type=None
     # was often on first read, hence the read here without (necessarily) using
     # the values later.
     if not _skip_read_check:
-        # TODO why did i all of a sudden get:
-        # ValueError: could not convert string to float: 'Air' here?
-        # didn't happen in .get in alicat_test.py i think...
-        # i did just switch flow controllers...
-        # (i think it might have been because one controller is defective or
-        # something. worked after disconnecting it + it has what seems to be
-        # an indication of an overpressure status, despite being unplugged.)
 
-        # Will raise OSError if fails.
-        data = c.get()
+        try:
+            data = c.get()
+        except (OSError, ValueError) as err:
+            if id_type != 'port':
+                raise
+            c.close()
+            raise FlowHardwareNotFound(f'no flow controller answered on {port}: {err}'
+            ) from err
 
         if verbose:
             print('initial data:')
             pprint(data)
 
-        # TODO probably delete this if i add support for MFC->gas config
-        # (via c.set_gas(<str>) in numat/alicat api)
         if check_gas_is_air:
             gas = data['gas']
             if gas != 'Air':
@@ -257,13 +241,11 @@ def handle_flow_control_requirement(config_dict, err, warn_msg: str) -> None:
     assert require_flow_controllers in (True, False, None)
 
     if require_flow_controllers == True:
-        # TODO add bit to error message saying it's because
-        # require_flow_controllers=True that it is an error rather than being
-        # ignored/warning
-        raise err
+        raise type(err)(f'{err}\n(an error, rather than a warning, because '
+            f'{require_flow_controllers_key}: true)'
+        ) from err
 
     elif require_flow_controllers is None:
-        # TODO replace w/ logging.warning (here and all other warnings calls)?
         warnings.warn(f'{str(err)}\n{warn_msg}\n(set require_flow_controllers=False '
             'to silence)'
         )
@@ -285,27 +267,23 @@ def open_alicat_controllers(config_dict, _skip_read_check=False, verbose=False):
     shared_port = config_dict.get(shared_port_key)
 
     safe_usb_ids_to_check_for_mfcs = None
-    # TODO require this is here? thread unsafe= kwarg thru (from inner find_* call)?
     if shared_port is None and safe_usb_ids_key in config_dict:
         safe_vid_pid_pairs = config_dict[safe_usb_ids_key]
 
-        # TODO move to hardware config validation (or just general flow validation? now
-        # i want to also allow these in generator output YAMLs...)
         for pair in safe_vid_pid_pairs:
-            assert len(pair) == 2
-            for x in pair:
-                assert type(x) is int
+            if not (len(pair) == 2 and all(type(x) is int and 0 <= x <= 0xFFFF
+                for x in pair)):
+
+                raise ValueError(f'{safe_usb_ids_key} entries must be [<vendor ID>, '
+                    f'<product ID>] (ints from 0 to 0xFFFF). got: {pair}'
+                )
 
         safe_usb_ids_to_check_for_mfcs = {tuple(p) for p in safe_vid_pid_pairs}
 
         if _DEBUG:
-            # TODO just skip vid=None, pid=None (seems to exist for /dev/ttyS0 on my
-            # linux install, at least)
             print('USB (vid, pid) whitelist, to allow searching for MFCs:')
             pprint(safe_usb_ids_to_check_for_mfcs)
 
-    # TODO move into find_port_for_controller_address (set a "private" global cache
-    # var)?
     cache_fname = _last_address2port_cache_fname(mkdir=True)
     last_address2port = None
     if shared_port is None and cache_fname.exists():
@@ -385,7 +363,6 @@ def open_alicat_controllers(config_dict, _skip_read_check=False, verbose=False):
 
     for mfc_id in sorted_mfc_ids:
         last_port = None
-        # TODO rename to address2last_port (and elsewhere)?
         if id_type == 'address' and last_address2port is not None:
             last_port = last_address2port.get(mfc_id)
 
@@ -398,8 +375,6 @@ def open_alicat_controllers(config_dict, _skip_read_check=False, verbose=False):
                 _last_port=last_port
             )
 
-        # TODO TODO if i end up using a different error type when unable to open/find
-        # MFCs, in the case where id_type='port', make sure to handle that error too
         except FlowHardwareNotFound:
             print()
             # (relying on atexit close calls established in open_alicat_controller to
@@ -426,10 +401,8 @@ def open_alicat_controllers(config_dict, _skip_read_check=False, verbose=False):
         )
         pprint(whitelist_ports_without_mfcs)
 
-    # TODO factor out
     are_flows_constant = _are_flows_constant(mfc_id2flows)
     if not are_flows_constant:
-        # TODO maybe put behind verbose
         print('\n[min, max] requested flows (in mL/min) for each flow controller:')
         for mfc_id in sorted_mfc_ids:
             fmin = min(mfc_id2flows[mfc_id])
@@ -439,19 +412,10 @@ def open_alicat_controllers(config_dict, _skip_read_check=False, verbose=False):
 
     # TODO TODO somehow check all flow rates (min/max over course of sequence)
     # are within device ranges
-    # TODO TODO also check resolution (may need to still have access to a
-    # unparsed str copy of the variable... not sure)
 
-    # TODO TODO refactor opening logic to not have this function also doing double
-    # duty in this way that doesn't make too much sense
     return mfc_id2flow_controller, are_flows_constant
 
 
-# TODO TODO maybe store data for how long each change of a setpoint took, to
-# know that they all completed in a reasonable amount of time?
-# (might also take some non-negligible amount of time to stabilize after change
-# of setpoint, so would probably be good to have the electrical output of each
-# flow meter in thorsync, if that works on our models + alongside serial usage)
 _called_set_flow_setpoints = False
 _mfc_id2last_flow_rate = dict()
 def set_flow_setpoints(mfc_id2flow_controller, trial_setpoints,
@@ -498,48 +462,37 @@ def set_flow_setpoints(mfc_id2flow_controller, trial_setpoints,
 
         if not silent:
             if verbose:
-                # TODO TODO change float formatting to reflect achievable precision
-                # (including both hardware and any loss of precision limitations of
-                # numat/alicat api)
                 cstr = f'- {mfc_id}: {sccm:.1f} mL/min'
                 if unchanged:
                     cstr += ' (unchanged)'
                 print(cstr)
             else:
-                # TODO maybe still show at least .1f if any inputs have that kind
-                # of precision?
                 short_strs.append(f'{mfc_id}={sccm:.0f}')
 
         if unchanged:
             continue
 
         c = mfc_id2flow_controller[mfc_id]
-        # TODO TODO TODO convert units + make sure i'm calling in the way
-        # to achieve the best precision
-        # see: https://github.com/numat/alicat/issues/14
-        # From numat/alicat docstring (which might not be infallible):
-        # "in units specified at time of purchase"
+        # Sent in the controller's own units (SCCM on ours), to 2 decimal places (by the
+        # alicat library).
         sccm = float(sccm)
         try:
             c.set_flow_rate(sccm)
         except OSError as e:
-            # TODO also print full traceback
             print(e)
             erred = True
             continue
 
         _mfc_id2last_flow_rate[mfc_id] = sccm
 
-        # TODO TODO shouldn't i need to wait some amount of time for it to achieve the
-        # setpoint? what value is appropriate?
         if check_set_flows:
             data = c.get()
 
-            # TODO may need to change tolerance args because of precision limits
-            if not math.isclose(data['setpoint'], sccm):
+            # Setpoints are sent (and reported) to 2 decimal places.
+            if not math.isclose(data['setpoint'], sccm, rel_tol=1e-3, abs_tol=0.01):
                 raise RuntimeError('commanded setpoint was not reflected '
-                    f'in subsequent query. set: {sccm:.1f}, got: '
-                    f'{data["set_point"]:.1f}'
+                    f'in subsequent query. set: {sccm:.2f}, got: '
+                    f'{data["setpoint"]:.2f}'
                 )
 
             if not silent and verbose:
@@ -554,9 +507,6 @@ def set_flow_setpoints(mfc_id2flow_controller, trial_setpoints,
         )
 
 
-# TODO if i ever set gas (or anything beyond set points) rename to
-# restore_initial_flowcontroller_settings or something + also restore those
-# things here
 def restore_initial_setpoints(mfc_id2flow_controller, verbose=False):
     """Restores setpoints populated on opening each controller.
     """
@@ -633,8 +583,8 @@ def generate_flow_setpoint_sequence(input_config_dict, hardware_dict, generated_
 
     _, _, is_single_manifold = common.get_available_pins(hardware_dict)
 
-    # TODO TODO TODO either rename key to indicate units are (mass, right?) sccm not
-    # volumetric ml/min, or convert / interact w/ alicat appropriately
+    # Despite the key names, these are in the flow controllers' units: SCCM on ours (mL/min
+    # at standard conditions, i.e. a mass flow, not volumetric).
     odor_flow_sccm = input_config_dict[odor_flow_key]
     total_flow_sccm = input_config_dict[total_flow_key]
 
@@ -648,13 +598,6 @@ def generate_flow_setpoint_sequence(input_config_dict, hardware_dict, generated_
         odor_mfc_prefixes = (f'group{n}_flow_controller_' for n in (1, 2))
         carrier_flow_sccm = total_flow_sccm - 2 * odor_flow_sccm
 
-    # TODO include validation for these in hardware validation (currently in
-    # generators.common), including:
-    # - making sure if any are specified, all are, and either for a single or dual
-    #   manifold setup
-    # - forbidding mismatch of ports/addresses
-    # - warning if using ports rather than addresses
-    # TODO refactor
     _using_addresses = None
     def _get_mfc_id(key_prefix):
         nonlocal _using_addresses
@@ -676,10 +619,6 @@ def generate_flow_setpoint_sequence(input_config_dict, hardware_dict, generated_
                 mfc_id = hardware_dict[key]
 
         if mfc_id is None:
-            # TODO mention path to hardware config? i suppose i don't have access to
-            # that here...
-            # TODO mention which group it should be associated with (or at least show
-            # how keys should be named?)
             raise FlowHardwareNotConfigured('flow controller ID not found at either '
                 f'{key_prefix}[address|port] in hardware config, but flow setpoints '
                 'were configured!'
@@ -701,8 +640,6 @@ def generate_flow_setpoint_sequence(input_config_dict, hardware_dict, generated_
 
     if _using_addresses:
         if safe_usb_ids_key not in hardware_dict and shared_port_key not in hardware_dict:
-            # TODO could also thread unsafe= thru and mention that option, but might
-            # also want to unsupport that...
             raise FlowHardwareNotConfigured('flow controllers referenced by addresses '
                 '(the IDs set in the physical Alicat config; rather than raw ports), '
                 f'but neither {safe_usb_ids_key} nor {shared_port_key} in hardware '
@@ -727,7 +664,6 @@ def generate_flow_setpoint_sequence(input_config_dict, hardware_dict, generated_
             [{id_type: mfc_id, 'sccm': odor_flow_sccm} for mfc_id in odor_mfc_ids]
             for _ in range(n_trials)
         ]
-        # TODO deepcopy instead?
         config_dict = config_dict.copy()
 
         if require_flow_controllers is not None:
@@ -740,9 +676,6 @@ def generate_flow_setpoint_sequence(input_config_dict, hardware_dict, generated_
         config_dict[odor_pins2mfc_ids_key] = odor_pins2mfc_ids
         config_dict[flow_setpoints_sequence_key] = flow_setpoints_sequence
         return config_dict
-
-    # TODO should probably refactor this ~squeezing of config, or just always have
-    # things as a sequence, sometimes just length 1
 
     # Config only represents one experiment, not a sequence of them
     if isinstance(generated_config, dict):

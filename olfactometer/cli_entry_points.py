@@ -7,8 +7,6 @@ Every function in this file should be a CLI entrypoint (referenced in setup.py)
 import argparse
 import warnings
 
-import pyperclip
-
 from olfactometer import (main, olf, config_io, util, upload, line_pressure,
     match_orifices, _DEBUG
 )
@@ -60,11 +58,6 @@ def main_cli(config_path=None):
             help='speeds up stimulus program by this factor to test faster'
         )
 
-    # TODO maybe add arg to specify generated YAML w/ pins2odors to use?
-    # (for subsequent generation of a subset of odors, for testing?)
-    # or maybe just make some easier way of quickly doing an experiment (how to
-    # specify timing information?) w/ one odor
-
     cli_config_path, kwargs = util.parse_config_args(parser,
         require_config_path=True if config_path is None else False
     )
@@ -79,8 +72,7 @@ def get_last_attempted_cli(copy=True, _return=False):
     config_path, abs_config_path = util.get_last_attempted()
 
     print(f'Last attempted config: {config_path}', end='')
-    if copy:
-        pyperclip.copy(config_path)
+    if copy and util.copy_to_clipboard(config_path):
         print(' (copied to clipboard)')
     else:
         print()
@@ -118,12 +110,6 @@ def valve_test_cli():
         argparse_defaults=False
     )
 
-    # TODO check that my code works if pre_pulse_us is 0, or whether i need to
-    # set it to some small value, and enforce that this is > that small value
-    # (or if post_pulse_us works as 0 but pre_pulse_us doesn't, swap the usage
-    # of the two here)
-    # TODO or just set one of [pre/post]... to a very small value
-
     # Balance pins are currently part of required (enforced by
     # `get_available_pins`) hardware definition, so we don't need to worry about
     # checking they are defined, in the case where this is true.
@@ -136,11 +122,9 @@ def valve_test_cli():
         f'n_repeats becomes {default_n_repeats}.'
     )
 
-    # TODO maybe it should support -b somehow? right now it can't really, cause
-    # not using hardware def at all here
     parser.add_argument('-i', '--pins', type=str, dest='cli_pins', help='if passed, '
-        'will use these pins (comma separated) rather than hardware definition. tested '
-        'in order passed.'
+        'will use these pins (comma separated) rather than all in hardware definition. '
+        'tested in order passed. with -b, must be odor (not balance) valve pins.'
     )
 
     parser.add_argument('-c', '--skip-co2', action='store_true', help='if passed, will '
@@ -158,11 +142,6 @@ def valve_test_cli():
     skip_co2 = kwargs.pop('skip_co2')
 
     if cli_pins is not None:
-        if use_balances:
-            raise NotImplementedError('--pins and --balance can not currently '
-                'be used together'
-            )
-
         cli_pins = [int(p) for p in cli_pins.split(',')]
 
         # could manually specify this pin if they wanted
@@ -221,6 +200,13 @@ def valve_test_cli():
         trial_pins = sorted(trial_pins)
 
     else:
+        if use_balances:
+            not_odor_pins = [p for p in cli_pins if p not in pins2balances]
+            if not_odor_pins:
+                raise ValueError(f'with -b, -i/--pins must be odor valve pins. '
+                    f'{not_odor_pins} not in {sorted(available_valve_pins)}'
+                )
+
         trial_pins = cli_pins
 
     pinlist_at_each_trial = [[p] for p in trial_pins for _ in range(n_repeats)]
@@ -254,8 +240,6 @@ def valve_test_cli():
 def one_valve_cli():
     parser = util.argparse_run_args(config_path=False)
 
-    # TODO check that it's among odor pins in hardware definition (i.e. also check it's
-    # not a balance)
     parser.add_argument('pin', type=int, help='pin controlling the valve connected to '
         'our test odor'
     )
@@ -335,7 +319,6 @@ def flush_cli():
     default_n_repeats = 8
     util.add_argparse_repeat_arg(parser, default_n_repeats)
 
-    # TODO edit this comment for accurate time. ~24 min?
     default_on_s = 15.0
     default_off_s = 0.2
     util.add_argparse_timing_args(parser, default_on_s, default_off_s)
@@ -594,7 +577,6 @@ def upload_cli():
 
     util.argparse_arduino_id_args(parser)
 
-    # TODO only include all of these options if OLFACTOMETER_DEBUG=1?
     parser.add_argument('-d', '--dry-run', action='store_true',
         help='do not actually upload. just compile.'
     )
@@ -612,13 +594,11 @@ def upload_cli():
         ' slightly.'
     )
 
-    # TODO describe which files we talking about in doc. the nanopb library, right? or
-    # whole sketch tree includuing library to compile?
-    # TODO or just don't include this on windows?
     parser.add_argument('-n', '--no-symlink', action='store_true',
-        help='copy files instead of symlinking them, when preparing Arduino sketch and'
-        'libraries for compilation. ignored on Windows, where files are always copied'
-        ' rather than symlinked.'
+        help='copy files instead of symlinking them, when preparing the Arduino sketch '
+        '(.ino) and the nanopb / nanopb-arduino library sources for compilation '
+        '(generated .pb.c/.h files are always written). ignored on Windows, where '
+        'files are always copied rather than symlinked.'
     )
 
     parser.add_argument('-c', '--compile', action='store_true',

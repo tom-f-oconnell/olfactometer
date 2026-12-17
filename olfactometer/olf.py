@@ -6,22 +6,23 @@ config handling and communication with the firmware.
 import binascii
 from datetime import datetime, timedelta
 import glob
+import importlib
 import importlib.util
-from os.path import split, join, isdir, splitext, isfile
+import json
+import pkgutil
+from os.path import abspath, split, join, isdir, splitext, isfile
 from pprint import pprint
 import time
 import warnings
-from typing import Dict, Any
+from typing import Optional, Union
 
 import serial
-import pyperclip
 import yaml
-# TODO try to find a way of accessing this type without any prefix '_'s
-from google.protobuf.internal.encoder import _VarintBytes
 from readchar import readkey, key
 
 from olfactometer import config_io, util, upload, validation, flow, pressure, delay
-from olfactometer.generators import common, basic, pair_concentration_grid
+from olfactometer import generators
+from olfactometer.generators import common
 from olfactometer import IN_DOCKER, _DEBUG
 
 
@@ -30,35 +31,28 @@ from olfactometer import IN_DOCKER, _DEBUG
 # there isn't some other call i could be making to signal to the arduino similarly, in a
 # way that wouldn't require making a connection with no intention of using it
 
-# TODO implement preprocessing of config from intermediate (dict probably? yaml
-# and json loaders can be configured to give comprable output?) to infer keys
-# that aren't really necessary (like pinGroups / pins) (and maybe allow 'pins'
-# to be used in place of pinSequence? could be a mess for maintainability
-# though...
-# TODO maybe try nesting the PinGroup object into the other message type, and
-# see if that changes the json syntax? (would have to adapt C code a bit though,
-# AND might prevent nanopb from optimizing as much from the *.options)
-# TODO and also probably allow seconds / ms units for PulseTiming fields
-# (already have some of this stuff in generator stuff, though not sure if i want
-# to also expose it here...)
 
-# TODO depending on how i check for the 'generator' tag in the config, if i'm
-# still going to use that, might want to validate json and yaml equally to check
-# they don't have that tag, if in docker, since what that would trigger
-# currently wouldn't work in docker (since can't write files, as-is)
-
-# TODO TODO also have python parse the "trial: <n>, pins(s): ..." messages from
-# arduino (when sent?) and check that timing is at least roughly right, in the
-# pulse timing case
+ConfigDict = config_io.ConfigDict
 
 
-# TODO use elsewhere / check I'm only ever using str as (top-level) keys
-# Replace with TypeAlias if I ever switch to python >= 3.10
-ConfigDict = Dict[str, Any]
+def encode_varint(n: int) -> bytes:
+    """Returns protobuf varint encoding of non-negative int `n` (as nanopb decodes the
+    size prefix of delimited messages).
+    """
+    out = bytearray()
+    while True:
+        b = n & 0x7F
+        n >>= 7
+        if n:
+            out.append(b | 0x80)
+        else:
+            out.append(b)
+            return bytes(out)
 
 
 # Using an 8 bit, unsigned type to represent this on the Arduino side.
 MAX_MSG_NUM = 255
+ACK_TIMEOUT_S = 10.0
 curr_msg_num = 0
 def write_message(ser, msg, verbose=False, use_message_nums=True,
     arduino_debug_prints=True, ignore_ack=False):
@@ -82,11 +76,8 @@ def write_message(ser, msg, verbose=False, use_message_nums=True,
     serialized = msg.SerializeToString()
     assert type(serialized) is bytes
 
-    # TODO check this calculation is still correct for stuff with "repeated"
-    # things in them
-    # https://www.datadoghq.com/blog/engineering/protobuf-parsing-in-python/
     size = len(serialized)
-    varint_size = _VarintBytes(size)
+    varint_size = encode_varint(size)
 
     def print_bytes(bs):
         s = bs.hex()
@@ -101,17 +92,12 @@ def write_message(ser, msg, verbose=False, use_message_nums=True,
         # This uses polynomial 0x1021 (same as what I'm using on Arduino side)
         crc = binascii.crc_hqx(varint_size + serialized, 0xFFFF)
 
-        # TODO also check input size (...why?) / that output of crc *should* fit
-        # into 2 bytes?
-
         # This 'big' [Endian] byte order works for comparing on Arduino side,
         # with current code there.
         crc_bytes = crc.to_bytes(2, 'big')
         assert type(crc_bytes) is bytes and len(crc_bytes) == 2
         return crc_bytes
 
-    # TODO add unit tests where random parts of data and / or crc are changed
-    # (after crc calculation, but before sending) (-> verify failure)
     crc_bytes = crc16_0x1021(varint_size + serialized)
 
     '''
@@ -129,65 +115,43 @@ def write_message(ser, msg, verbose=False, use_message_nums=True,
     if verbose:
         print(f'writing {n_bytes} bytes to arduino...', flush=True, end='')
 
-    # TODO TODO TODO need to check we don't write more than arduino's buffer
-    # size (until acked)? just 64 bytes, right? assert to fail if single
-    # messages exceed? or what? can't just ack at end of message then, if i
-    # really need ack's to tell python it's ok to send more of one message...
-    # SEEMS SO!!!
-
-    # TODO how to get it to fail in this case / wait for other bytes for
-    # decoding? (it currently does, w/ delimited, but add unit tests for both
-    # under and over size)
-    #write_bytes(serialized[:12])
-
     write_bytes(varint_size)
     write_bytes(serialized)
     write_bytes(crc_bytes)
 
     if use_message_nums:
-        # TODO maybe do this between write and flush? does that guarantee it
-        # won't be flushed earlier (probably not...)? (didn't seem to work there
-        # anyway... though ser.out_waiting was zero all around it...)
         # This doesn't seem sufficient to prevent other prints from the Arduino
         # from obscuring the byte we want...
         if not ignore_ack and arduino_debug_prints:
-            # TODO now that this is working with this hack, maybe delete
-            # ignore_ack option?
 
             # At 115200 baud, seems we need to sleep at least about this long
             # for the any previous debug prints to all arrive. This is with an
             # Arduino-side flush right before the Arduino read for curr_msg_num
             # below. 0.005 did not work. Tested on Ubuntu 18.04 w/ USB3 port and
             # Arduino Mega.
-            # TODO figure out fix that does not involve sleeping...
             time.sleep(0.008)
             n_input_bytes_discarded = ser.in_waiting
-            # TODO maybe actually read them and format as below?
             ser.reset_input_buffer()
 
-        # TODO this is unsigned if positive? arduino agrees on value for whole 8
-        # bit range?
         before_sending_msg_num = time.time()
         write_bytes(curr_msg_num.to_bytes(1, 'big'))
         ser.flush()
 
         if not ignore_ack:
-            # TODO should i just block for acknowledgement here, or make some
-            # non-blocking interface?
-
-            # TODO maybe keep track of times-to-ack, and maybe save as
-            # experiment data even
 
             # Since the read has a timeout (not changeable by parameters to
             # read, it seems), we need to loop until we get the byte we want.
             while True:
-                # TODO implement some timeout where we assume, beyond that, that
-                # the arduino is in an error state? or otherwise, should i have
-                # the arduino send a separate message with that state? maybe
-                # before discussing msg num with it?
                 arduino_msg_num_byte = ser.read()
                 if len(arduino_msg_num_byte) > 0:
                     break
+
+                # Far longer than decoding takes (the firmware's own read timeout is
+                # 1s), so the firmware must be stuck (e.g. in its error state).
+                if time.time() - before_sending_msg_num > ACK_TIMEOUT_S:
+                    raise RuntimeError('board did not acknowledge message within '
+                        f'{ACK_TIMEOUT_S}s'
+                    )
 
             time_to_msgnum_ack = time.time() - before_sending_msg_num
 
@@ -197,8 +161,8 @@ def write_message(ser, msg, verbose=False, use_message_nums=True,
                     f'expected {curr_msg_num}, got {arduino_msg_num}.'
                 )
 
-        # TODO test wraparound behavior (+ w/ arduino)
-        curr_msg_num = (curr_msg_num + 1) % MAX_MSG_NUM
+        # Wraps after 255, as the firmware's uint8_t does.
+        curr_msg_num = (curr_msg_num + 1) % (MAX_MSG_NUM + 1)
     else:
         ser.flush()
 
@@ -212,18 +176,31 @@ def write_message(ser, msg, verbose=False, use_message_nums=True,
             print(f'Time to msg num ack: {time_to_msgnum_ack:.3f}')
 
 
-# TODO rename to preprocess_config_if_need or something
-# TODO create accurate type hint for `config` (it can be more than just ConfigDict...)
-# TODO doc possible return types
-def check_need_to_preprocess_config(config, hardware_config=None, cassette_set=None,
-    verbose=False):
-    # TODO update doc to indicate directory case if i'm going to support that
+def _generator_modules():
+    """Returns dict of generator name -> module, for modules under generators/ with a
+    `make_config_dict` function.
+    """
+    modules = dict()
+    for info in pkgutil.iter_modules(generators.__path__):
+        module = importlib.import_module(f'olfactometer.generators.{info.name}')
+        if hasattr(module, 'make_config_dict'):
+            modules[info.name] = module
+    return modules
+
+
+def preprocess_config_if_needed(config: Union[str, ConfigDict], hardware_config=None,
+    cassette_set=None, verbose=False) -> Union[str, ConfigDict]:
     """Returns input or new pre-processed config, if input requests it.
 
-    If a line like 'generator: <generator-py-file-prefix>' is in the YAML file
-    `olfactometer/generators/<generator-py-file-prefix>.py:make_config_dict`
-    will be used to pre-process the input YAML into a YAML that can be used
-    directly to control a stimulus program.
+    If a line like 'generator: <generator-py-file-prefix>' is in the YAML (or JSON)
+    file, `olfactometer/generators/<generator-py-file-prefix>.py:make_config_dict`
+    (or `make_config_dict` in the .py file the value names) will be used to pre-process
+    the input into a config that can be used directly to control a stimulus program.
+
+    Returns `config` unchanged if it does not use a generator. Otherwise, the path of
+    the YAML the generated config was written to (or of a directory of numbered YAMLs,
+    if the generator made a sequence of them), or the generated dict itself if
+    `save_generator_output: False` is in the config.
 
     See `load_hardware_config` for meaning of `hardware_config` argument.
 
@@ -238,11 +215,6 @@ def check_need_to_preprocess_config(config, hardware_config=None, cassette_set=N
     # in advance (maybe provide instructions for that? or **maybe** have
     # that be the norm?)
     if IN_DOCKER:
-        # TODO after refactoring main/run to work with w/ `dict` config input
-        # (rather than just files), could probably relax this restriction, and
-        # just use a `dict` in docker case (there is still the issue of not
-        # being able to save generated outputs, but perhaps that error should be
-        # triggered in the function that would do that)
 
         # We can't read it to check, because that would read to end of stdin,
         # which is the input in that case. Would need to do some other trick,
@@ -254,25 +226,16 @@ def check_need_to_preprocess_config(config, hardware_config=None, cassette_set=N
 
     # It should be a path to a .json/.yaml config file in this case.
     if type(config) is str:
-        # TODO refactor so json case isn't left out from generator handling
-        # (or just drop json support, which might make more sense...)
-        if config.endswith('.json'):
-            warnings.warn('not checking for need to pre-process config, '
-                'because not currently support in the JSON input case'
-            )
-            return config
-
         # Not making an error here just to avoid duplicating validation in input
         # done in load(...)
-        if not config.endswith('.yaml'):
+        if not config.endswith(('.yaml', '.json')):
             return config
 
-        # TODO so that i don't need to worry about preventing these errors if
-        # the yaml has equivalent data, just always err if one of these things
-        # is set and the config tries to override it? (which errors/things?)
-
         with open(config, 'r') as f:
-            generator_yaml_dict = yaml.safe_load(f)
+            if config.endswith('.json'):
+                generator_yaml_dict = json.load(f)
+            else:
+                generator_yaml_dict = yaml.safe_load(f)
 
     elif type(config) is dict:
         generator_yaml_dict = config
@@ -281,13 +244,7 @@ def check_need_to_preprocess_config(config, hardware_config=None, cassette_set=N
         raise NotImplementedError
 
     else:
-        # TODO TODO refactor all this config type validation to one fn to
-        # generate this [type of] error
         raise ValueError('config type not recognized')
-
-    # TODO TODO provide way of listing available generators and certain
-    # documentation about each, like required[/optional] keys, what each does,
-    # as well as maybe printing docstring for each?
 
     # This means that the protobuf message(s) we define will cause problems if
     # it ever also would correspond to YAML/JSON with this 'generator' key at
@@ -315,19 +272,17 @@ def check_need_to_preprocess_config(config, hardware_config=None, cassette_set=N
 
     hardware_yaml_dict = config_io.load_hardware_config(hardware_config)
 
-    # TODO why is this not just in the generator.common fn that is supposed to
-    # validate hardware config dicts?
-    #
     # assumes all hardware specific keys can be detected at the top level
     # (so far the case, i believe, at least for expected inputs to
     # preprocessors)
-    if any([k in common.hardware_specific_keys for k in generator_yaml_dict
-        ]):
+    hardware_keys_in_config = [k for k in generator_yaml_dict
+        if k in common.hardware_specific_keys
+    ]
+    if hardware_keys_in_config:
         # so that there is no ambiguity as to which should take precedence
-        # TODO maybe actually embed path to offending config in this case
-        raise ValueError('some of hardware_specific_keys='
-            f'{common.hardware_specific_keys} are defined in config. '
-            'this is invalid when hardware_config is specified.'
+        config_str = f' {config}' if type(config) is str else ''
+        raise ValueError(f'config{config_str} defines {hardware_keys_in_config}, which '
+            'should only be in the hardware config'
         )
 
     if verbose:
@@ -339,33 +294,22 @@ def check_need_to_preprocess_config(config, hardware_config=None, cassette_set=N
 
     generator = generator_yaml_dict['generator']
 
-    # TODO enumerate modules under generators/ that have a make_config_dict fn?
-    if generator == 'basic':
-        generator_fn = basic.make_config_dict
-
-    elif generator == 'pair_concentration_grid':
-        generator_fn = pair_concentration_grid.make_config_dict
-
-    elif generator.endswith('.py'):
-
+    if generator.endswith('.py'):
         spec = importlib.util.spec_from_file_location('generator', generator)
         generator = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(generator)
 
         generator_fn = generator.make_config_dict
-
     else:
-        raise NotImplementedError(f"generator '{generator}' not supported")
+        generator_fn = getattr(_generator_modules().get(generator), 'make_config_dict',
+            None
+        )
+        if generator_fn is None:
+            raise NotImplementedError(f"generator '{generator}' not supported. "
+                f'available: {sorted(_generator_modules())} (or a path to a .py file '
+                'with a make_config_dict function)'
+            )
 
-    # TODO add something like 'generated_from: <input YAML name>' to outputs YAML, so
-    # analysis can group stuff that was randomized from the same input data (assuming
-    # the file hadn't changed at least...)?
-    # TODO maybe also w/ commit hash of any containing repo, if it tracks the file?
-    # probably not worth the extra complication, esp. if including handling for
-    # non-committed stuff...
-
-    # TODO maybe just pprint the dict? or don't print this line at all in that
-    # case?
     config_str = config if type(config) is str else 'passed dict'
     print(f"Using the '{generator}' generator configured with "
         f"{config_str}"
@@ -374,9 +318,6 @@ def check_need_to_preprocess_config(config, hardware_config=None, cassette_set=N
     # each should be written to their own YAML file.
     generated_config = generator_fn(generator_yaml_dict)
 
-    # TODO if i ever refactor "generators" to OOP rather than mostly independent
-    # make_config_dict fns, include this as a default step that happens after pinlist is
-    # populated
     try:
         generated_config = flow.generate_flow_setpoint_sequence(generator_yaml_dict,
             hardware_yaml_dict, generated_config
@@ -391,19 +332,18 @@ def check_need_to_preprocess_config(config, hardware_config=None, cassette_set=N
         generated_config, cassette_set=cassette_set
     )
 
-    # TODO delete? why would i want this? or do i use it [/ might i want to] for some
-    # CLI stuff that isn't actually for a real experiment? comment explaining that here
-    # if so
+    # save_generator_output: False is for testing (e.g. tests/test_delay.py), to get the
+    # generated config without writing any YAML.
     save_generator_output = generator_yaml_dict.get('save_generator_output', True)
     if not save_generator_output:
         if type(generated_config) is dict:
-            # TODO maybe a less jargony message here?
             warnings.warn("not saving generator output (because "
                 "'save_generator_output: False' in config)!"
             )
             return generated_config
         else:
-            # TODO why?
+            # (config_iter only runs a sequence of configs from the directory they are
+            # written to)
             raise ValueError('save_generator_output must be True (the default) in case '
                 'where generator produces a sequence of configuration files'
             )
@@ -412,30 +352,23 @@ def check_need_to_preprocess_config(config, hardware_config=None, cassette_set=N
     # var, or where? default to `generated_stimulus_configs` or something, if not just
     # zipping with other stuff, then maybe call it something else?
 
-    # TODO probably want to save the config + version of the code in the case when a
-    # generator isn't used regardless (or at least have the option to do so...)
-    # (not sure i do want this...)
-    # TODO might want to use a zipfile to include the extra generator information in
-    # that case. or just always a zipfile then for consistency?
-
     # TODO probably want to save generator_yaml_dict (and generator too, if user
     # defined...)? maybe as part of a zip file? or copy alongside w/ diff suffix or
     # something?
     # (though aren't keys from that in generated yaml anyway? or no?)
 
+    # So analysis can group configs randomized from the same input (assuming that file
+    # has not since changed).
+    if type(config) is str:
+        for d in ([generated_config] if type(generated_config) is dict
+            else generated_config):
+
+            d['generated_from'] = abspath(config)
+
     written_yaml_fname_or_dir = config_io.write_timestamped_config(generated_config)
     return written_yaml_fname_or_dir
 
 
-# TODO TODO maybe add a block=True flag to allow (w/ =False) to return, to not
-# need to start this function in a new thread or process when trying to run the
-# olfactometer and other code from one python script. not needed as a command
-# line arg, cause already a separate process at that point.
-# (or would this just make debugging harder, w/o prints from arduino?)
-# TODO TODO make sure version_mismatch checks that installed version is the used
-# version, if/when doing things that way (e.g. catch the case where the version
-# of util.py from the cwd, if cwd=~/src/olfactometer) has changes not reflected
-# in the version of the installed `olf` script)
 def _read_version(ser, timeout_s):
     """Returns the version line the firmware prints on reset, or None on timeout.
     """
@@ -514,7 +447,6 @@ def run(config, port=None, fqbn=None, do_upload=False, timeout_s=2.0,
     # file. If there are multiple, the Arduino sketch should reset between them.
     curr_msg_num = 0
 
-    # TODO rename all_required_data to indicate it is the protobuf message(s)?
     all_required_data, config_dict = config_io.load(config)
 
     if speed_factor is not None:
@@ -532,14 +464,6 @@ def run(config, port=None, fqbn=None, do_upload=False, timeout_s=2.0,
     settings = all_required_data.settings
     pin_sequence = all_required_data.pin_sequence
 
-    # TODO i thought there wasn't optional stuff? so how come it doesn't fail
-    # w/o balance_pin, etc passed? (it also doesn't print them, which i might
-    # expect if they just defaulted to 0...) idk...
-    # (if defaults to 0, remove my reimplementation of that logic in basic
-    # generator)
-
-    # TODO especially if i print the YAML name before each in a sequence (when
-    # running a sequence of YAML files), also print it here
     if verbose or try_parse:
         print('Config data used by microcontroller:')
         print(all_required_data)
@@ -548,21 +472,10 @@ def run(config, port=None, fqbn=None, do_upload=False, timeout_s=2.0,
         extra_config = {k: v for k, v in config_dict.items()
             if k not in ('settings', 'pin_sequence')
         }
-        # TODO maybe print this circa check_need_to_preprocess... call, to also
-        # print 'generator:', and other keys that might not make it to generator
-        # output? or i guess it's fine here as long as most keys (just
-        # 'generator' and maybe a couple other specific exceptions) are just
-        # transferred directly to generator output (by default)....
-        # (or print the stuff that doesn't make it to this, in that case, and if
-        # verbose / try_parse?)
         if len(extra_config) > 0:
             print('Additional config data:')
             pprint(extra_config)
 
-    # TODO TODO make the function named `validate` work on config_dict, and
-    # rename current `validate` to something more specific, indicating it should
-    # be used w/ the AllRequiredData object (the settings that get communicated
-    # to the firmware)
     warn = True
     validation.validate_config_dict(config_dict, warn=warn)
     validation.validate_protobuf(all_required_data, warn=warn)
@@ -588,7 +501,6 @@ def run(config, port=None, fqbn=None, do_upload=False, timeout_s=2.0,
         return
 
     if check_set_flows:
-        # TODO maybe just err if not _DEBUG then?
         warnings.warn('check_set_flows should only be used for debugging')
 
     if ignore_ack:
@@ -628,9 +540,7 @@ def run(config, port=None, fqbn=None, do_upload=False, timeout_s=2.0,
 
     def config_path_to_clipboard():
         # It's a file in this case, and we are copying the file path to the clipboard.
-        if type(config) is str:
-            # TODO allow disabling this with env var (appropriately set)
-            pyperclip.copy(config)
+        if type(config) is str and util.copy_to_clipboard(config):
             print(f'Copied {config} to clipboard')
 
     config_path_to_clipboard()
@@ -641,12 +551,6 @@ def run(config, port=None, fqbn=None, do_upload=False, timeout_s=2.0,
         print()
 
     if pause_before_start:
-        # TODO or maybe somehow have this default to True if a generator is
-        # being used (especially if i don't add some way to have that re-use
-        # pins, or if i do and it's disabled)
-        # TODO maybe warn if no pins2odors, in this case
-        # TODO maybe prompt user to connect arduino if after Enter is pressed
-        # here, the serial device would fail to be found in the next line
 
         msg = "Press Enter to start"
         # (the only condition in which it even would be copied to clipboard)
@@ -696,7 +600,6 @@ def run(config, port=None, fqbn=None, do_upload=False, timeout_s=2.0,
 
         # TODO TODO replace w/ checking flows and continuing once they get within some
         # tolerance
-        # TODO skip if current flows (read before Enter) are same as requested?
         mfc_settling_wait_s = 2.0
         print(f'Waiting {mfc_settling_wait_s:.1f}s for MFCs to reach set points...',
             end='', flush=True
@@ -705,7 +608,6 @@ def run(config, port=None, fqbn=None, do_upload=False, timeout_s=2.0,
         print('done', flush=True)
 
     if not settings.follow_hardware_timing:
-        # TODO factor this + above calculation of duration into separate CLI util
         expected_finish = datetime.now() + timedelta(seconds=expected_duration_s)
 
         finish_str = expected_finish.strftime('%I:%M%p').lstrip('0')
@@ -742,9 +644,6 @@ def run(config, port=None, fqbn=None, do_upload=False, timeout_s=2.0,
 
         write_message(ser, pin_sequence, ignore_ack=ignore_ack, verbose=verbose)
 
-        # TODO maybe use:
-        # if settings.WhichOneof('control') == 'follow_hardware_timing':
-        # here? seems to work though...
         if settings.follow_hardware_timing:
             print('Ready (waiting for hardware triggers)')
         else:
@@ -753,9 +652,6 @@ def run(config, port=None, fqbn=None, do_upload=False, timeout_s=2.0,
 
             seen_trial_indices = set()
             last_trial_idx = None
-
-        # TODO err in not settings.follow_hardware_timing case, if enough time
-        # has passed before we get first trial status print?
 
         trace_recorder = None
         if trace_pressure:
@@ -797,18 +693,20 @@ def run(config, port=None, fqbn=None, do_upload=False, timeout_s=2.0,
                 if trial_idx != last_trial_idx and trial_idx is not None:
                     trial_pins = util.get_trial_pins(pin_sequence, trial_idx)
 
-                    # TODO maybe also suffix w/ pins in parens if verbose
-
-                    # TODO get rid of '(s)' and just make plural when approp
-                    # TODO fix how in case where using flow controllers + no
-                    # pins2odors, printing order / spacing is diff on the first one
-                    # (wrt the 'trial: ...' line)
                     if pins2odors is not None:
                         # p not in pins2odors when it's an explicit balance pin
-                        print(f'trial: {trial_idx + 1}/{n_trials}, odor(s):',
+                        n_odors = len([p for p in trial_pins if p in pins2odors
+                            and pins2odors[p].get('name') !=
+                            util.CO2_AIR_COMPENSATION_NAME
+                        ])
+                        pins_str = (f" (pins {','.join(str(p) for p in trial_pins)})"
+                            if verbose else ''
+                        )
+                        print(f'trial: {trial_idx + 1}/{n_trials}, '
+                            f"odor{'' if n_odors == 1 else 's'}:",
                             util.format_mixture_pins(pins2odors, trial_pins,
                                 show_abbrevs=False
-                            )
+                            ) + pins_str
                         )
                         # TODO maybe try to suffix w/ coarse tqdm progress
                         # within each trial, to get an indication of when next
@@ -824,10 +722,6 @@ def run(config, port=None, fqbn=None, do_upload=False, timeout_s=2.0,
                     #print('trial_idx:', trial_idx)
 
                     if flow_setpoints_sequence is not None:
-                        # TODO even if not verbose, should print something if flow is
-                        # anything other than either default or initial flows when MFCs
-                        # were turned on. or just always. just fit in the same line? or
-                        # one line after?
                         flow.set_flow_setpoints(
                             mfc_id2flow_controller,
                             flow_setpoints_sequence[trial_idx],
@@ -892,15 +786,6 @@ def run(config, port=None, fqbn=None, do_upload=False, timeout_s=2.0,
                         finish_time_s = time.time()
                         break
 
-                    # TODO mayyybe could parse trial pins reported and compare
-                    # to expected. a bit paranoid though...
-                    # (might be useful to print odors in follow_hardware_timing
-                    # case too, but not sure i care that much about that case
-                    # anymore)
-                    #pins = [
-                    #    int(p) for p in line.split(':')[-1].strip().split(',')
-                    #]
-
                 # Docs say decoding errors will be a ValueError or a subclass.
                 # UnicodeDecodeError, for instance, is a subclass.
                 except ValueError as e:
@@ -960,9 +845,6 @@ def run(config, port=None, fqbn=None, do_upload=False, timeout_s=2.0,
             '''
 
 
-# TODO maybe add a flag like verbose but just for this fn?
-# TODO maybe this should also call load and yield (all_required_data, config_dict)
-# (to avoid duplicating logic testing what type config is and branching on that)
 def config_iter(config, hardware_config=None, cassette_set=None,
     _skip_config_preprocess_check=False, verbose=False):
     """Generates a sequences of config (str | dict), each as `run` input
@@ -974,41 +856,24 @@ def config_iter(config, hardware_config=None, cassette_set=None,
         of generated configs, and checked against the set any config was generated for.
     """
     if IN_DOCKER and config is not None:
-        # TODO reword to be inclusive of directory case?
-        raise ValueError('passing filenames to docker currently not supported. '
+        raise ValueError('passing file or directory paths to docker currently not '
+            'supported. '
             'instead, redirect stdin from that file. see README for examples.'
         )
 
     if config is None:
-        # TODO probably still want to fail if 'generator' key *is* there in this case
         warnings.warn('setting _skip_config_preprocess_check=True as '
-            'check_need_to_preprocess_config currently does not support '
+            'preprocess_config_if_needed currently does not support '
             'case where config is read from stdin.'
         )
         _skip_config_preprocess_check = True
 
-    # TODO TODO if i'm going to allow config to be either a list of files
-    # or a directory with config files, make type consistent (make `config`
-    # a list in nargs=1 case)? + don't check for need to preprocess if input is
-    # a list (only support terminal config files in that case)
-    # TODO maybe do support a sequence of config files though (also require to
-    # have suffix ordering them), to generate full diagnostic -> pair ->
-    # diagnostic for my pair experiments? probably not, cause # of pairs i can
-    # actually do will probably vary a lot from fly-to-fly...
-    # TODO add CLI flag to prevent this from saving anything (for testing)
-    # (maybe have the flag also just print the YAML(s) the generator creates
-    # then?)
     if not _skip_config_preprocess_check:
-        # TODO TODO fix so config==None (->stdin input) (used in docker case) works with
-        # this too.
-        config = check_need_to_preprocess_config(config,
+        config = preprocess_config_if_needed(config,
             hardware_config=hardware_config, cassette_set=cassette_set,
             verbose=verbose
         )
 
-    # TODO maybe refactor so that run no longer takes None for config (-> using
-    # sys.stdin in load call early in run), or even only take a dict. might make it
-    # easier to compose with other functions...
     if config is None or type(config) is dict or (
         type(config) is str and isfile(config)):
 
@@ -1068,11 +933,6 @@ def config_iter(config, hardware_config=None, cassette_set=None,
                 )
 
         for i, config_file in enumerate(config_files):
-            # TODO maybe (in addition to some abstractions / standards for
-            # formatting odors in trials (rather than pins)) also have some
-            # faculties for summarizing config files, and print that alongside /
-            # in place of the file name? (e.g. the odors in the pair, for the
-            # pair conc grid experiments)?
             print(f'Config file: {config_file} ({i+1}/{len(config_files)})')
 
             yield config_file
@@ -1081,24 +941,20 @@ def config_iter(config, hardware_config=None, cassette_set=None,
                 print()
 
     else:
-        # TODO TODO does this break docker stdin based config specification? fix
-        # if so.
         raise ValueError(f'config type {type(config)} not recognized. must be '
             'str path to file/directory, dict, or None to use stdin.'
         )
 
 
-# TODO type hint config -> remove type stuff from doc
-# TODO also accept str config to refer to a directory containing YAMLs
-# (and accept index to start from a particular file within? idk... try to support
-# olf-retry/similar that way too? to restart a sequence from the file that was
-# interrupted?)
-def main(config, hardware_config=None, cassette_set=None,
-    _skip_config_preprocess_check=False, verbose=False, **kwargs):
+# TODO also accept index to start from a particular file within a directory of
+# configs? try to support olf-retry/similar that way too? to restart a sequence from
+# the file that was interrupted?
+def main(config: Optional[Union[str, ConfigDict]], hardware_config=None,
+    cassette_set=None, _skip_config_preprocess_check=False, verbose=False, **kwargs):
     """Runs one or several configuration inputs on the olfactometer.
 
-    config (str|dict|None): str can be a path to a config file or a directory containing
-        a sequence of them (must be numbered following convention)
+    config: a path to a config file, a directory containing a sequence of them (must
+        be numbered following convention), a config dict, or None to read stdin
 
     cassette_set (int|None): see `config_iter`
     """

@@ -2,37 +2,26 @@
 Utility functions shared by one or more config generators.
 """
 
+import warnings
 from typing import Dict, Optional, Tuple, List
 
 from olfactometer import validation, pressure, delay
 from olfactometer.olf import ConfigDict
 
 
-# TODO maybe have `olfactometer` validate that all generator outputs have a
-# `pins2odors` / `odors2pins` variable with the pins all used (and not
-# balance_pin or one of the other reserved pins) in the pin sequence and all
-# odors at least not null or something (maybe str?)
-# (or just some stuff in here?)
-
-# TODO move to validation.py?
 def validate_pinlist(pinlist):
     assert type(pinlist) is list
     for p in pinlist:
         validation.validate_pin(p)
 
 
-# TODO move to validation.py?
 def validate_pinlist_list(pinlist_at_each_trial):
     assert type(pinlist_at_each_trial) is list
     for pinlist in pinlist_at_each_trial:
         validate_pinlist(pinlist)
 
 
-# TODO odor[list] validate fn??
-
 settings_key = 'settings'
-# TODO maybe modify this fn to modify a passed config_dict to add the relevant
-# keys directly
 def parse_pulse_timing_s_to_us(data, generated_config_dict=None):
     """Takes config dict, adds pre_pulse_us, pulse_us, post_pulse_us to 2nd arg.
 
@@ -50,10 +39,6 @@ def parse_pulse_timing_s_to_us(data, generated_config_dict=None):
     pre_pulse_s = float(data['pre_pulse_s'])
     pulse_s = float(data['pulse_s'])
     post_pulse_s = float(data['post_pulse_s'])
-    # TODO TODO TODO if my software has max(/ >=0 min) limits for any of the
-    # above (alone or in combination), validate the bounds here
-    # (maybe factor into some function that can be used externally without other
-    # operations here?)
 
     us_per_s = 1e6
     pre_pulse_us = int(round(pre_pulse_s * us_per_s))
@@ -93,21 +78,18 @@ single_manifold_specific_keys = ['balance_pin', 'available_valve_pins']
 two_manifold_specific_keys = ['group1_balance_pin', 'group2_balance_pin',
     'available_group1_valve_pins', 'available_group2_valve_pins'
 ]
-# TODO rename these to be more descriptive
-# TODO probably move to util or some other central place so this file + validators can
-# access them
-_top = 'timing_output_pin'
-_rec = 'recording_indicator_pin'
+timing_output_pin_key = 'timing_output_pin'
+recording_indicator_pin_key = 'recording_indicator_pin'
 
 # These keys should all be top-level in config that is intended to be
 # preprocessed.
 hardware_specific_keys = (
-    single_manifold_specific_keys + two_manifold_specific_keys + [_top, _rec] +
-    [pressure.sensor_pin_key, pressure.sensor_max_psi_key, delay.odor_delay_key]
+    single_manifold_specific_keys + two_manifold_specific_keys +
+    [timing_output_pin_key, recording_indicator_pin_key] + [pressure.sensor_pin_key, pressure.sensor_max_psi_key, delay.odor_delay_key]
 )
 
-# TODO move to validation.py?
-def validate_nonvalve_pins(data, nonvalve_pin_keys=(_top, _rec)):
+def validate_nonvalve_pins(data,
+    nonvalve_pin_keys=(timing_output_pin_key, recording_indicator_pin_key)):
     """
     Raises `AssertionError` if any of `nonvalve_pin_keys` are present in `data`
     and fail `validation.validate_pin` check.
@@ -148,30 +130,17 @@ def parse_common_settings(data, generated_config_dict=None):
 
     settings_dict = generated_config_dict[settings_key]
 
-    # TODO maybe require these are in config (explicitly set to 0 to disable if
-    # you don't want to use them?) maybe 0 isn't that clear in this higher level
-    # config though... (balance_pin as well perhaps)
 
     # The firmware should treat 0 as disabling a pin set as such.
-    settings_dict[_top] = data[_top] if _top in data else 0
-    settings_dict[_rec] = data[_rec] if _rec in data else 0
+    settings_dict[timing_output_pin_key] = data.get(timing_output_pin_key, 0)
+    settings_dict[recording_indicator_pin_key] = data.get(recording_indicator_pin_key, 0)
 
     pressure.add_sensor_settings(data, generated_config_dict)
 
-    # TODO maybe also handle balance_pin here, though might make it more messy
-    # since the determination of whether to use the single / double manifold
-    # code might not fit here, and balance_pin parsing might fit better there.
-    # might still be better to not duplicate the disabling logic... can always
-    # just validate this key is only present in single manifold case in the
-    # function that really disambiguates those cases (and perhaps subsequent
-    # stuff that handles random pin assignment)
-    # (need to update at least valve_test_cli if i make this change)
 
     return generated_config_dict
 
 
-# TODO maybe this should also take config_dict, and it should add balance_pin to
-# settings, rather than get_available_pins?
 def add_balance_pins(pinlist_at_each_trial, pins2balances):
     """Returns pinlist like input, but with balance pins added to each list.
 
@@ -188,9 +157,6 @@ def add_balance_pins(pinlist_at_each_trial, pins2balances):
                 f'pin list already contained balance pin {p}'
 
     single_manifold = (len(balance_pin_set) == 1)
-    # TODO TODO TODO i think now, it's actually expecting input to be a list of
-    # pins, not a list of pinlists. fix!!! (or maybe make tolerant of either,
-    # for convenience?)
     if single_manifold:
         # Here the balance is handled by the 'balance_pin' setting, so it
         # doesn't need to explicitly be included in each pin list. The firmware
@@ -236,8 +202,7 @@ def get_available_pins(data: ConfigDict,
     Excepts `data` to contain all of either `single_manifold_specific_keys` OR
     `two_manifold_specific_keys`.
 
-    May raise either `AssertionError` or `ValueError` if something about input
-    is invalid.
+    Raises `ValueError` if something about input is invalid.
 
     If `generated_config_dict` is passed, the 'settings'->'balance_pin' key will
     be filled in appropriately.
@@ -248,19 +213,21 @@ def get_available_pins(data: ConfigDict,
     have_two_manifold_keys = [
         k in data for k in two_manifold_specific_keys
     ]
-    # TODO maybe just delete this code manually setting it to the default...
-    # could probably just let the default do its job...
-    # TODO check that it's actually disabled in this case
+    def missing(keys):
+        return [k for k in keys if k not in data]
+
     balance_pin = 0
     if any(have_single_manifold_keys):
-        assert all(have_single_manifold_keys)
-        assert not any(have_two_manifold_keys)
+        if not all(have_single_manifold_keys) or any(have_two_manifold_keys):
+            raise ValueError('hardware config has some single manifold keys, so it '
+                f'needs all of {single_manifold_specific_keys} (missing: '
+                f'{missing(single_manifold_specific_keys)}) and none of '
+                f'{two_manifold_specific_keys}'
+            )
 
         available_valve_pins = data['available_valve_pins']
         validate_pinlist(available_valve_pins)
 
-        # TODO should i support this being undefined in single manifold case?
-        # (maybe all 2 way valves, for instance...)
         balance_pin = data['balance_pin']
         validation.validate_pin(balance_pin)
 
@@ -268,7 +235,12 @@ def get_available_pins(data: ConfigDict,
 
         single_manifold = True
     else:
-        assert all(have_two_manifold_keys)
+        if not all(have_two_manifold_keys):
+            raise ValueError('hardware config (or generator input) needs all of either '
+                f'{single_manifold_specific_keys} (single manifold) or '
+                f'{two_manifold_specific_keys} (two manifolds). missing: '
+                f'{missing(two_manifold_specific_keys)}'
+            )
 
         available_group1_valve_pins = data['available_group1_valve_pins']
         available_group2_valve_pins = data['available_group2_valve_pins']
@@ -315,14 +287,6 @@ def get_available_pins(data: ConfigDict,
     return available_valve_pins, pins2balances, single_manifold
 
 
-# TODO maybe add kwarg for specific keys to ignore, and then use this (passing
-# timing keys, 'generator', etc) in util, to validate generator inputs?
-# TODO or maybe refactor so that, in combination, all the util functions that
-# preprocess these variables do the appropriate validation? i feel like there
-# might not (currently) exist one such function that has access to all of the
-# necessary data at once though, which might be necessary for e.g. the non-valve
-# / valve overlap check
-# TODO move to validation.py?
 def validate_hardware_dict(hardware_dict, allow_unknown_keys=True):
     """Raises [Assertion/Value]Error if dict from hardware YAML is invalid.
 
@@ -361,7 +325,6 @@ def is_air_mix(odor: dict) -> bool:
     return air_mix_key in odor
 
 
-# TODO move to validation.py?
 def validate_odors(odors: List[dict]) -> None:
     assert type(odors) is list
     # Each element of odors, which should each be a dict, must at least* have a `name`
@@ -401,14 +364,6 @@ def validate_odors(odors: List[dict]) -> None:
         assert len(aliases_for_odors_to_mix_in_air) > 1
 
         assert all(x in seen_aliases for x in aliases_for_odors_to_mix_in_air)
-
-    # TODO also check length of air mix values fits w/in # of manifolds? or do that
-    # elsewhere (need access to hardware config)?
-    # (could return max number of components we want to mix in air from this fn?
-    # bit ugly...)
-    # TODO also check we don't have cases like [A,B], [A,C], and [C,B] (which we can't
-    # do w/ 2 manifolds, because we need odors to mix on diff manifolds, and we can't
-    # have all of these combos on diff manifolds w/ just 2 of them)
 
 
 # Could probably replace this whole fn w/ subsetting dict and using ==, except maybe
@@ -453,8 +408,6 @@ def odors_equal(o1: dict, o2: dict) -> bool:
 
 
 def get_odors(config_dict: ConfigDict) -> Tuple[List[dict], List[dict]]:
-    # TODO elaborate about (/delete) last part of doc, w/ odors-in-parallel-having-same-
-    # name restriction?
     """Returns unique list of odor dicts, for mapping to pins, and full list in order.
 
     Validates ordered list of odors from input, but otherwise returns as-is.
@@ -473,9 +426,6 @@ def get_odors(config_dict: ConfigDict) -> Tuple[List[dict], List[dict]]:
     odors = config_dict['odors']
     validate_odors(odors)
 
-    # TODO maybe add aggregation of keys/values beyond those used to check odor
-    # equality, and provide means of err-ing / notifying in those cases
-
     # Could probably mostly replace (+simplify/speedup) w/ using a custom Odor class w/
     # a custom hash method. I wonder if pydantic makes it easy to define hash using only
     # some fields?
@@ -488,6 +438,15 @@ def get_odors(config_dict: ConfigDict) -> Tuple[List[dict], List[dict]]:
         for eo in equiv_odors:
             if odors_equal(o, eo):
                 already_in_equiv = True
+
+                # (aliases are unique, so they always differ)
+                differing = sorted(k for k in set(o) | set(eo)
+                    if k != 'alias' and o.get(k) != eo.get(k)
+                )
+                if differing:
+                    warnings.warn(f'odor {o} is the same as earlier {eo}, but '
+                        f'{differing} differ. only the earlier is used for the vial.'
+                    )
                 break
 
         if not already_in_equiv:

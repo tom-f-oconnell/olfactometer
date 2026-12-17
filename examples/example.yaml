@@ -16,7 +16,19 @@ settings:
     # (post_pulse_us + pre_pulse_us)
     post_pulse_us: 2000000
 
-  # TODO add example + explanation of recording_pin / timing_output_pin / etc
+  # Optional pins (each 0 or left out to disable):
+  #
+  # Switched along with every odor valve (HIGH while any valve in a trial is open),
+  # e.g. to record when odor was delivered with your other acquisition data.
+  #timing_output_pin: 2
+  #
+  # HIGH from the start of the sequence until it finishes, e.g. to trigger a
+  # recording. Should not be a pin the bootloader drives (e.g. 13, the LED).
+  #recording_indicator_pin: 3
+  #
+  # Switched along with every odor valve, for a "balance" valve that closes the
+  # manifold's normal outlet while odor is delivered.
+  #balance_pin: 4
 
 # Example trial structure with 4 trials. If your microcontroller 
 # has pin 13 connected to the builtin LED (as Arduino Unos and 

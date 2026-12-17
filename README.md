@@ -341,7 +341,7 @@ pip install .
 
     ```
     arduino-cli core update-index
-    arduino-cli core install arduino:avr
+    arduino-cli core install arduino:avr@1.8.6
     ```
 
     You may need to answer a GUI prompt for administrator privileges for the

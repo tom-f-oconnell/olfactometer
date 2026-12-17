@@ -194,3 +194,21 @@ def test_shared_port_in_generated_config():
             {'total_flow_ml_per_min': 2000, 'odor_flow_ml_per_min': 200}, hardware,
             {'pin_sequence': {'pin_groups': [{'pins': [37]}]}}
         )
+
+
+def test_flow_sequence_rejected_with_hardware_timing():
+    from olfactometer import validation
+
+    config_dict = {
+        'settings': {'timing': {'pre_pulse_us': 1, 'pulse_us': 1, 'post_pulse_us': 1}},
+        'pin_sequence': {'pin_groups': [{'pins': [37]}]},
+        flow.flow_setpoints_sequence_key: [[
+            {'port': '/dev/ttyUSB0', 'sccm': 200},
+            {'port': '/dev/ttyUSB1', 'sccm': 1800},
+        ]],
+    }
+    validation.validate_config_dict(config_dict)
+
+    config_dict['settings'] = {'follow_hardware_timing': True}
+    with pytest.raises(ValueError, match='follow_hardware_timing'):
+        validation.validate_config_dict(config_dict)

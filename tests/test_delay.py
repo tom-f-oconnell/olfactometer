@@ -91,7 +91,7 @@ def generate(tmp_path, monkeypatch, experiment=None, section=SECTION_BY_SET, **k
     """Returns path of YAML generated from `experiment` in `tmp_path`."""
     monkeypatch.chdir(tmp_path)
     experiment = dict(EXPERIMENT if experiment is None else experiment)
-    return olf.check_need_to_preprocess_config(experiment,
+    return olf.preprocess_config_if_needed(experiment,
         hardware_config=write_hardware(tmp_path, section), **kwargs
     )
 
@@ -220,7 +220,7 @@ def test_hardware_validation_defaults():
 
 def test_section_in_experiment_config_errs(tmp_path, monkeypatch):
     experiment = {**EXPERIMENT, 'odor_delay': SECTION_ONE}
-    with pytest.raises(ValueError, match='hardware_specific_keys'):
+    with pytest.raises(ValueError, match='should only be in the hardware config'):
         generate(tmp_path, monkeypatch, experiment)
 
 

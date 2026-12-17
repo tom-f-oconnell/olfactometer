@@ -12,6 +12,9 @@ import tempfile
 from pprint import pformat
 from typing import Union, Sequence, Dict, Any
 
+# A parsed config (one run's, a generator's input, or a hardware config).
+ConfigDict = Dict[str, Any]
+
 from google.protobuf import json_format
 import yaml
 
@@ -20,8 +23,6 @@ from olfactometer.generators.common import validate_hardware_dict
 
 # NOTE: this import must come after `protobuf_outputs.generate_protobuf_outputs` call,
 # which is currently ensured by happening on first module import (via __init__.py)
-# TODO is pb2 suffix indication i'm not using the version i want?
-# syntax was version 3, and the generated code seems to acknowledge that...
 from olfactometer import olf_pb2
 # This might have been (temporarily) necessary during a fresh install on python 3.10, to
 # get the olf_pb2 import to not fail (may or may not have actually been a circular
@@ -33,7 +34,7 @@ HARDWARE_DIR_ENVVAR = 'OLFACTOMETER_HARDWARE_DIR'
 DEFAULT_HARDWARE_ENVVAR = 'OLFACTOMETER_DEFAULT_HARDWARE'
 
 def load_hardware_config(hardware_config=None):
-    """Returns dict loaded from YAML hardware config or None if no config.
+    """Returns dict loaded from YAML hardware config.
 
     Args:
     hardware_config (optional str): (default=`None`) path to YAML config file,
@@ -47,8 +48,6 @@ def load_hardware_config(hardware_config=None):
     # the hardware config files) (maybe [also] list all this stuff if hardware
     # specified is invalid?)
 
-    # TODO (probably simultaneously w/ fixing json support wrt `config`)
-    # refactor handling of this to also support json
     hardware_config_dir = os.environ.get(HARDWARE_DIR_ENVVAR)
 
     if hardware_config_dir is not None:
@@ -109,8 +108,11 @@ def load_hardware_config(hardware_config=None):
             hardware_config_path = find_hardware_config(default_hardware,
                 f'{DEFAULT_HARDWARE_ENVVAR}={default_hardware}'
             )
-            # TODO maybe raise separte IOError error here if HARDWARE_DIR_ENVVAR
-            # is not defined
+        else:
+            raise IOError('no hardware config: pass one (e.g. with --hardware), or set '
+                f'{DEFAULT_HARDWARE_ENVVAR} (to a path, or to a prefix of a file under '
+                f'{HARDWARE_DIR_ENVVAR})'
+            )
 
     print('Using olfactometer hardware definition at:', hardware_config_path)
     with open(hardware_config_path, 'r') as f:
@@ -140,9 +142,6 @@ def _load_helper(filelike2dict_fn, filelike, message=None):
     return load_dict(config_dict, message=message)
 
 
-# TODO update any unit tests involving load_json / load_yaml to ignore new
-# second return argument (extra_metadata)
-
 def load_json(json_filelike, message=None):
     '''
     # ...
@@ -153,13 +152,10 @@ def load_json(json_filelike, message=None):
     )
     # ...
     '''
-    # TODO unit test this change to json loading
     return _load_helper(json.load, json_filelike, message=message)
 
 
 def load_yaml(yaml_filelike, message=None):
-    # TODO do we actually need any of the yaml 1.2(+?) features
-    # available in ruamel.yaml but not in PyYAML (1.1 only)?
     return _load_helper(yaml.safe_load, yaml_filelike, message=message)
 
 
@@ -174,10 +170,6 @@ def load(config=None):
     of the loaded config data, including fields beyond those that affect
     contents of the `AllRequiredData` object.
     """
-    # TODO any way to pass stdin back to interactive input, after (EOF?)?
-    # (for interactive stuff during trial, like pausing...) (if not, maybe
-    # implement pausing as arduino tracking state and knowing when host
-    # disconnects?)
     if config is None:
         # Assuming we are reading from `sys.stdin` in this case, as I have not
         # yet settled on other mechanisms for getting files into Docker.
@@ -188,9 +180,6 @@ def load(config=None):
             assert IN_DOCKER
             raise IOError('you must use the -i flag with docker run')
 
-        # TODO check output of yaml dumping w/ default_flow_style=True again.
-        # that might be an example of a case where YAML also would trigger this,
-        # in which case i might want to do something different to detect JSON...
         if stdin_str.lstrip()[0] == '{':
             suffix = '.json'
         else:
@@ -200,11 +189,6 @@ def load(config=None):
             # To avoid weird errors with NamedTemporaryFile, which I vaguely
             # remember hearing didn't work as I need on Windows. See perhaps:
             # https://stackoverflow.com/questions/2549384
-            # TODO test though. maybe this error is no longer relevant?
-            # TODO maybe i can just do the rest of the stuff inside the tempfile
-            # block? this was just Named for the suffix, right? maybe just
-            # handle that separately (or do other tempfile objects also support
-            # this?)?
             raise NotImplementedError('using stdin as input not supported in '
                 'Windows'
             )
@@ -233,7 +217,6 @@ def load(config=None):
                 raise ValueError('file must end with either .json or .yaml')
 
     else:
-        # TODO i think i have a few such error lines now. maybe factor out?
         raise ValueError(f'unrecognized config type {type(config)}. must be str'
             ' path to .yaml/.json config or dict'
         )
@@ -241,27 +224,25 @@ def load(config=None):
     return all_required_data, config_dict
 
 
-# TODO ~pathlike type hint for generated_yaml_fname
-# TODO factor this Dict[str, Any] to an alias -> use throughout (here and other modules)
-def write_yaml(generated_config: Dict[str, Any], generated_yaml_fname) -> None:
+class _NoAliasDumper(yaml.Dumper):
+    """So that there are not aliases (references) within the generated YAML (they make
+    it less readable). https://stackoverflow.com/questions/13518819
+    """
+    def ignore_aliases(self, data):
+        return True
+
+
+def write_yaml(generated_config: ConfigDict,
+    generated_yaml_fname: Union[str, os.PathLike]) -> None:
 
     # Now that we are no longer letting PyYAML sort keys, we want to sort this
     # ourselves. It makes configs / interactive output easier to read.
     pins2odors = generated_config['pins2odors']
-    # TODO deepcopy?
     generated_config = generated_config.copy()
     generated_config['pins2odors'] = dict(
         sorted(pins2odors.items(), key=lambda x: x[0])
     )
 
-    # TODO should i be using safe_dump instead? (modify SafeDumper instead
-    # of Dumper if so)
-    # So that there are not aliases (references) within the generated YAML
-    # (they make it less readable).
-    # https://stackoverflow.com/questions/13518819
-    yaml.Dumper.ignore_aliases = lambda *args : True
-
-    # TODO what is default_style kwarg to pyyaml dump? docs don't seem to say...
     # TODO maybe i want to make a custom dumper that just uses this style for pin groups
     # though? right now it's pretty ugly when everything is using this style...
     #
@@ -271,14 +252,13 @@ def write_yaml(generated_config: Dict[str, Any], generated_yaml_fname) -> None:
 
     assert not exists(generated_yaml_fname)
     with open(generated_yaml_fname, 'w') as f:
-        yaml.dump(generated_config, f, default_flow_style=default_flow_style,
-            sort_keys=False
+        yaml.dump(generated_config, f, Dumper=_NoAliasDumper,
+            default_flow_style=default_flow_style, sort_keys=False
         )
 
 
-# TODO change to returning Path objects?
 def write_timestamped_config(
-    generated_config: Union[Dict[str, Any], Sequence[Dict[str, Any]]],
+    generated_config: Union[ConfigDict, Sequence[ConfigDict]],
     verbose: bool = True) -> str:
     """Writes config to YAML file(s) under working directory, named with current time.
 

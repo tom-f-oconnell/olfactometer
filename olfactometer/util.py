@@ -9,17 +9,27 @@ from argparse import ArgumentParser
 from pathlib import Path
 from typing import Dict, Any, Optional
 
-import appdirs
-# TODO use to make functions for printing vid/pid (or other unique ids for usb
-# devices), which can be used to reference specific MFCs / arduinos in config
-# (and also for listing ports corresponding to such devices).
-# probably have env vars to set vid/pid (one each?), to not have to type out
-# each time.
-# TODO maybe also use whichever unique USB ID to configure a expected ID, so
-# that if the wrong arduino is connected it can be detected?
+import platformdirs
+import pyperclip
 
 from olfactometer import IN_DOCKER, THIS_PACKAGE_DIR, _DEBUG
 from olfactometer.config_io import DEFAULT_HARDWARE_ENVVAR, HARDWARE_DIR_ENVVAR
+
+
+def copy_to_clipboard(text: str) -> bool:
+    """Copies `text` to the clipboard, returning whether it was.
+
+    Not copied if OLFACTOMETER_NO_CLIPBOARD=1, or if there is no clipboard (e.g. over
+    SSH on Linux).
+    """
+    if os.environ.get('OLFACTOMETER_NO_CLIPBOARD') == '1':
+        return False
+    try:
+        pyperclip.copy(text)
+    except pyperclip.PyperclipException as err:
+        warnings.warn(f'could not copy to clipboard: {err}')
+        return False
+    return True
 
 
 def in_windows():
@@ -76,27 +86,26 @@ def format_odor(odor_dict, show_abbrevs=True):
         if log10_conc == 0:
             return odor_str
 
-        # TODO might want to also format in which manifold for clarity in e.g.
-        # pair_concentration_grid.py stuff, in (name == 'solvent'?) solvent case
-
         # This is my convention for indicating the solvent used for a particular
         # odor, in at least the experiments using pair_concentration_grid.py.
         if log10_conc is None:
             return f'solvent for {odor_str}'
 
-        # TODO limit precision if float (but only display as int if not a float)
         odor_str += ' @ {}'.format(log10_conc)
 
     return odor_str
 
 
-# TODO exclude 'air for co2-mixture compensation (leave disconnected)' here? refactor to
-# share def of that w/ generators/basic.py?
+# For the valve that opens instead of a co2 valve, so flow is the same as on trials with
+# co2. Shown in pins2odors (it should be left disconnected), but not with each trial.
+CO2_AIR_COMPENSATION_NAME = 'air for co2-mixture compensation (leave disconnected)'
+
 def format_mixture_pins(pins2odors, trial_pins, delimiter=' AND ',
     **format_odor_kwargs):
 
     return delimiter.join([format_odor(pins2odors[p], **format_odor_kwargs)
-        for p in trial_pins if p in pins2odors
+        for p in trial_pins
+        if p in pins2odors and pins2odors[p].get('name') != CO2_AIR_COMPENSATION_NAME
     ])
 
 
@@ -126,8 +135,6 @@ def seconds_per_trial(all_required_data):
         raise ValueError('follow_hardware_timing case not supported')
 
     timing = settings.timing
-    # TODO also calculate (expected) overrun of pulse_us depending on pulse train
-    # settings
     return (timing.pre_pulse_us + timing.pulse_us + timing.post_pulse_us) / 1e6
 
 
@@ -148,9 +155,6 @@ def time_config_will_take_s(all_required_data, print_=False):
         print(f'{n_trials} trials')
 
     if not all_required_data.settings.follow_hardware_timing:
-        # TODO factor this out so i can calculate how long various trial structures
-        # would be without needing to try to run them (or even an arduino) (+ printing
-        # below)
         one_trial_s = seconds_per_trial(all_required_data)
         expected_duration_s = n_trials * one_trial_s
 
@@ -222,9 +226,6 @@ def print_pins2odors(config_dict, header=True, **format_odor_kwargs) -> bool:
 
     return True
 
-# TODO add fn that takes a pin_sequence (or pinlist_at_each_trial equivalent),
-# and pins2odors, and prints it all nicely
-
 
 def user_data_dir(mkdir=False):
     """Returns a Path to a directory for storing application state.
@@ -234,7 +235,7 @@ def user_data_dir(mkdir=False):
     """
     app_name = 'olf'
     app_author = 'tom-f-oconnell'
-    app_data_dir = Path(appdirs.user_data_dir(app_name, app_author))
+    app_data_dir = Path(platformdirs.user_data_dir(app_name, app_author))
 
     if mkdir:
         app_data_dir.mkdir(parents=True, exist_ok=True)
@@ -307,8 +308,6 @@ def argparse_config_args(parser: Optional[ArgumentParser] = None, *,
         )
 
     if hardware:
-        # TODO document OLFACTOMETER_DEFAULT_HARDWARE, and interactions with the
-        # same keys already present in some YAML
         parser.add_argument('-r', '--hardware', action='store', default=None,
             dest='hardware_config',
             help='[path to / prefix of] config specifying available valve pins and '
@@ -320,10 +319,6 @@ def argparse_config_args(parser: Optional[ArgumentParser] = None, *,
     return parser
 
 
-# TODO maybe move both of these argparse fns to cli_entry_points.py.
-# one reason not to would be if i wanted to "from cli_entry_points import *"
-# in __init__.py (need a line for each entrypoint for setup.py entry points to
-# work)
 def argparse_arduino_id_args(parser: Optional[ArgumentParser] = None) -> ArgumentParser:
     """Returns CLI parser with --port and --fqbn args.
 
@@ -337,11 +332,6 @@ def argparse_arduino_id_args(parser: Optional[ArgumentParser] = None) -> Argumen
     if parser is None:
         parser = ArgumentParser()
 
-    # TODO just detect? or still have this as an option? maybe have on default,
-    # and detect by default? (might not be very easy to detect with docker,
-    # at least not without using privileged mode as opposed to just passing one
-    # specific port... https://stackoverflow.com/questions/24225647 )
-    # maybe just use privileged though?
     parser.add_argument('-p', '--port', action='store', default=None,
         help='port the Arduino is connected to'
     )

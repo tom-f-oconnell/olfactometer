@@ -16,8 +16,6 @@ import olfactometer
 from olfactometer import util, stk500v2, THIS_PACKAGE_DIR
 
 
-# TODO see note above similar line in util.py as to whether to try replacing
-# this w/ pkg_resources
 sketch_name = 'olfactometer.ino'
 sketch_path = join(THIS_PACKAGE_DIR, 'firmware/olfactometer', sketch_name)
 nanopb_dir = join(THIS_PACKAGE_DIR, 'nanopb')
@@ -67,29 +65,21 @@ def make_arduino_sketch_and_libraries(sketch_dir, arduino_lib_dir,
         use_symlinks = False
 
     def copy_or_link(src, dst):
+        # Replacing anything already there (e.g. from an earlier run with the same
+        # --build-root), so no file can be left out of date.
+        if os.path.lexists(dst):
+            os.remove(dst)
         if use_symlinks:
             os.symlink(src, dst)
         else:
             shutil.copyfile(src, dst)
-
-    # TODO TODO test that in the windows case (where we will be using copying
-    # rather than symlinks to avoid having to use elevated permissions / change
-    # permissions), the `if not exist(dst)` checks don't lead to these generated
-    # files not being updated in some cases where they should!
-    # (maybe just always overwrite?)
-    # for reference about the windows permission issues, see:
-    # https://www.scivision.dev/windows-symbolic-link-permission-enable/
-    # https://stackoverflow.com/questions/32877260
-    # https://stackoverflow.com/questions/6260149
 
     ###########################################################################
     # Create the sketch directory
     ###########################################################################
     os.makedirs(sketch_dir, exist_ok=True)
     dest = join(sketch_dir, sketch_name)
-    # (if for example, upload is run twice w/ same --build-root argument
-    if not exists(dest):
-        copy_or_link(sketch_path, dest)
+    copy_or_link(sketch_path, dest)
     del dest
     generate_nanopb_code(sketch_dir)
 
@@ -111,14 +101,13 @@ def make_arduino_sketch_and_libraries(sketch_dir, arduino_lib_dir,
     ]
     for f in files_to_link:
         dst = join(nanopb_lib_dir, f)
-        if not exists(dst):
-            src = join(nanopb_dir, f)
-            if not exists(src):
-                raise IOError(f'required nanopb file {src} not found. try "git '
-                    'submodule update --init" from project root (if nanopb or '
-                    'nanopb-arduino directories are empty)?'
-                )
-            copy_or_link(src, dst)
+        src = join(nanopb_dir, f)
+        if not exists(src):
+            raise IOError(f'required nanopb file {src} not found. try "git '
+                'submodule update --init" from project root (if nanopb or '
+                'nanopb-arduino directories are empty)?'
+            )
+        copy_or_link(src, dst)
 
     nanopb_arduino_src_dir = join(THIS_PACKAGE_DIR, 'nanopb-arduino', 'src')
     nanopb_arduino_lib_dir = join(arduino_lib_dir, 'nanopb-arduino')
@@ -127,8 +116,7 @@ def make_arduino_sketch_and_libraries(sketch_dir, arduino_lib_dir,
     files_to_link = glob.glob(join(nanopb_arduino_src_dir, '*'))
     for src in files_to_link:
         dst = join(nanopb_arduino_lib_dir, split(src)[1])
-        if not exists(dst):
-            copy_or_link(src, dst)
+        copy_or_link(src, dst)
 
 
 # USB VID/PID of the FT4232H on the mixing-olfactometer driver board. Its first channel
@@ -278,8 +266,6 @@ def get_port_and_fqbn(port=None, fqbn=None, will_upload=True):
     # function to get the fqbn here. No need to actually communicate with the
     # board.
     if not will_upload and fqbn is not None:
-        # TODO maybe still validate the fqbn here though? (could do via output
-        # of 'arduino-cli board listall', if appropriate core is installed)
         return port, fqbn
 
     # This is because arduino-cli hangs for a while (maybe indefinitely?)
@@ -294,8 +280,6 @@ def get_port_and_fqbn(port=None, fqbn=None, will_upload=True):
             )
 
         elif fqbn is not None:
-            # TODO may still want to check it's in the list below in this case,
-            # at least to handle the error message here?
             return port, fqbn
 
     def matching(port_fqbns):
@@ -344,10 +328,6 @@ def get_port_and_fqbn(port=None, fqbn=None, will_upload=True):
         found_port = port
     if fqbn is not None:
         found_fqbn = fqbn
-
-    # TODO maybe also parse list of cores and check core of board is supported
-    # (mostly so i could also consider installing the missing core at runtime,
-    # right before upload)
 
     return found_port, found_fqbn
 

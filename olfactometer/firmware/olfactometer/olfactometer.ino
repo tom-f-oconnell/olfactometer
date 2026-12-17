@@ -1,16 +1,5 @@
 // Author: Tom O'Connell <tom.oconn3ll@gmail.com>
 
-// TODO TODO figure out how we can get python to insert something compile time
-// preprocessor macro defined w/ compiler flag? (for git hash)
-
-// TODO TODO use similar technique maybe to assign specific pins? and have a
-// mapping of hardware targets to pin assignments (for things like interrupt
-// pins and balance_pin, etc)
-// TODO TODO or even specific physical olfactometers, as the construction
-// varies...
-
-// TODO maybe just use EEPROM for the above data though, and pass it through
-// protobuf at init time (no-op if already set?)?
 
 #define USE_MESSAGE_NUMS
 
@@ -38,34 +27,17 @@ const char *version_str = "-DOLFACTOMETER_VERSION_STR not set";
 
 #include "olf.pb.h"
 
-// TODO are (any of) the arduino avrs / teensy cases where PB_NO_PACKED_STRUCTS
-// is necessary? would it autodetect / warn?
 
-// TODO check this actually would be defined here w/ some other things we
-// expect to be enabled
 #ifdef PB_ENABLE_MALLOC
 #error I do not want nanopb malloc enabled
 #endif
 
-// TODO consider PB_WITHOUT_64BIT. drawbacks? appropriate err if i accidentally
-// use a 64 bit type?
-
-// TODO TODO maybe just convert all reads to a single buffer that i manage?
-// (i'm assuming that might simplify non-blocking reading in the loop...)
 
 //uint8_t buffer[128];
 
-// TODO maybe just refactor code to not need this... then could keep Serial
-// connection open, and not sure i can doing it this way.
 void software_reset() {
-    // TODO any point to this? will connection stay open and usable if i don't
-    // close it? (don't see how it could...)
     Serial.flush();
     Serial.end();
-    // TODO if i can find information clarifying how long my bootloaders take to
-    // run, could decrease the timeout period to something lower. just want to
-    // leave enough time to disable the WDT in setup (presumably it starts
-    // counting ~powerup, while still in bootloader)
     wdt_enable(WDTO_1S);
     while (true) {}
 }
@@ -73,9 +45,6 @@ void software_reset() {
 bool no_ack = false;
 uint8_t expected_msg_num = 0;
 void decode(pb_istream_t *stream, const pb_msgdesc_t *fields, void *dest_struct) {
-    // TODO can this just be called until it succeeds, or will buffers filled on
-    // previous attempts be cleared at that point? (the latter is what i'd
-    // assume...)
     bool status;
     // This PB_DECODE_DELIMITED option expects a varint encoded message size
     // first, and uses that to determine how many bytes it needs to read.
@@ -87,8 +56,6 @@ void decode(pb_istream_t *stream, const pb_msgdesc_t *fields, void *dest_struct)
         software_reset();
     }
 
-    // TODO probably convert to just reading 2 bytes into array (or union w/
-    // uint16_t?)
     while (Serial.available() < 2) { };
     uint8_t high = Serial.read();
     uint8_t low = Serial.read();
@@ -113,21 +80,15 @@ void decode(pb_istream_t *stream, const pb_msgdesc_t *fields, void *dest_struct)
 
     #ifdef USE_MESSAGE_NUMS
     if (fields == Settings_fields) {
-        // TODO need to cast the void dest_struct pointer to Settings first?
         no_ack = ((Settings *) dest_struct)->no_ack;
     }
     while (Serial.available() < 1) {};
     uint8_t msg_num = Serial.read();
 
-    // TODO TODO why does ack seem necessary for second decode to work (and the
-    // prints after it?). buffer overflow? some way to prevent this without
-    // switching to a buffer i manage here? pyserial out_waiting useful,
-    // if checked before each write?
     if (! no_ack) {
         // Acknowledging before erring, because Python code is reading one byte
         // here.
         Serial.write(msg_num);
-        // TODO want this? timing important?
         Serial.flush();
     }
 
@@ -138,52 +99,30 @@ void decode(pb_istream_t *stream, const pb_msgdesc_t *fields, void *dest_struct)
         Serial.println(expected_msg_num);
         software_reset();
     }
-    // TODO TODO test wraparound behavior
     expected_msg_num++;
     #endif
 
     init_crc();
 }
 
-// TODO are pb_istream_s and pb_istream_t interchangeable in this context?
-// (the nanopb def specifies ..._t but nanopb-arduino returns ..._s here)
-// (one does seem to be defined as the other, but why? why have 2?)
 pb_istream_s stream = as_pb_istream(Serial);
 
-// TODO maybe use *_init_default instead? (though i haven't yet seen a case
-// where they were actually different...)
 // Allocate space for the decoded message.
 Settings settings = Settings_init_zero;
 PinSequence pin_seq = PinSequence_init_zero;
 
-// TODO TODO maybe implement timing with hardware timer interrupts (risk of
-// missing serial data though?), and do the math in here to convert between
-// ticks of timer and desired us pulse features.
-// TODO + maybe err if requested pulse features differ from a multiple of this
-// (or deviate by more than some tolerance from the a multiple)
 
-// TODO if i'm not going to modify protobuf protocol + python side to specify
-// interrupt pin from there, maybe add something for python to query reserved
-// pins, for validation on that side? or just handle (as yet
-// non-implemented...) error state somehow?
-// might want to be able to query reserved pins anyway, unless it's always just
-// {0,1} across all hardware targets (which are required for Serial)
 bool follow_hardware_timing = false;
 
 // TODO TODO also allow configuration at runtime... (as all pins should be...)
 // This seems to be one of the availble interrupt pins on the Mega
-// TODO same type of interrupt as we could achieve on 2/3 though?
 const uint8_t external_timing_pin = 20;
 
-// TODO what is appropriate type for this? (this seems to work, but maybe some
-// would be out of bounds? (for some pins on some targets) maybe use larger?
-// TODO const allowed for output of function call? (seems so)
 const uint8_t external_timing_interrupt = digitalPinToInterrupt(
   external_timing_pin
 );
 
 // For each of these pins, 0 = disabled. Can be set in settings.
-// TODO also enable it being high or low by default?
 uint8_t balance_pin = 0;
 // Mirrors pulse timing of currently active valve. For recording timing this
 // firmware produces (without knowing which pin it was pulsing).
@@ -201,7 +140,6 @@ uint8_t pressure_pin = 0;
 uint8_t reserved_pins[] = {0, 1};
 
 bool pin_is_reserved(uint8_t pin) {
-    // TODO support disabling balance pin though...
     if (balance_pin && pin == balance_pin) {
         return true;
     }
@@ -242,52 +180,26 @@ inline void digital_write_pin_group_balance_and_timing(PinGroup *group, bool sta
 
 volatile uint8_t pin_seq_idx = 0;
 volatile bool isr_err = false;
-// TODO does this need to be volatile if ONLY the ISR uses it?
 // Expecting the first CHANGE on external_timing_pin to be RISING.
 volatile bool last_state = LOW;
 
 volatile uint8_t isr_count = 0;
 
-// TODO TODO time this function to see if it's a reasonable length?
-// (and what *is* a reasonable length? is there really any other code that can't
-// be interruted by this?)
-// TODO use a long loop in here (timed outside of an isr, where millis() and the
-// like can be relied upon, for reference?) to check that the isr_err flag
-// actually is set appropriately!
 void external_timing_isr() {
     // Reading the pin to determine whether it was a RISING or FALLING edge
     // from: https://forum.arduino.cc/index.php?topic=521547.0
     bool curr_state = digitalRead(external_timing_pin);
 
-    // TODO could compare this method w/ just assuming we start low
-    // (maybe one read at beginning to confirm?) and toggling estimated
-    // state at each subsequent change
-
-    // TODO also compare to a rising and falling interrupt that disable
-    // themselves and enable the other, as described here:
-    // https://stackoverflow.com/questions/33380218
-
     isr_count++;
 
-    // TODO is this equivalent to keeping counts of # rising edges and # of
-    // falling edges and comparing those? maybe do that instead?
     if (curr_state == last_state) {
         isr_err = true;
         detachInterrupt(external_timing_interrupt);
         return;
     }
 
-    // TODO maybe store a group that persists across ISR runs, that only this
-    // ISR uses, and that udpates whenever pin_seq_idx changes?
-    // (or just make it volatile and update in main loop, which i think might
-    // already be checking something equivalent?)
-    // (should save a tiny bit of time...)
-
-    // TODO does pin_seq need to be marked volatile just b/c this isr READS it?
-    // TODO TODO TODO seems like yes. fix!! (and look for others to fix)
-    // https://stackoverflow.com/questions/55278198
-    // (but maybe since pin_seq is only read before interrupts are enabled
-    // and not updated again until after, it's actually ok??)
+    // pin_seq is only written (in setup) before the interrupt is attached, so it does not
+    // need to be volatile. State the ISR modifies (pin_seq_idx, etc) is volatile above.
     PinGroup group = pin_seq.pin_groups[pin_seq_idx];
 
     digital_write_pin_group_balance_and_timing(&group, curr_state);
@@ -296,7 +208,6 @@ void external_timing_isr() {
         pin_seq_idx++;
     }
     last_state = curr_state;
-    // TODO maybe move this into main loop (to make isr a tiny bit faster...)?
     if (pin_seq_idx == pin_seq.pin_groups_count) {
         detachInterrupt(external_timing_interrupt);
     }
@@ -326,10 +237,9 @@ void finish() {
     software_reset();
 }
 
-// TODO make sense to be inline? i was just hoping to reduce function call
-// overhead, and it's presumed timing impact
-// TODO TODO why does this function need global state again? does it?
-// I'm pretty sure this function is wraparound-safe.
+// last_change_us is global so each interval is timed from the end of the last one (not
+// from this call), so time spent writing pins / printing between waits does not add
+// up. Unsigned subtraction keeps this correct across micros() wraparound.
 unsigned long last_change_us = micros();
 inline void busy_wait_us(unsigned long interval_us) {
     while (micros() - last_change_us < interval_us);
@@ -428,17 +338,11 @@ void busy_wait_us_and_trace_pressure(unsigned long interval_us, uint16_t trial,
     busy_wait_us(interval_us);
 }
 
-// TODO TODO compare timing accuracy with w/o some interrupt based
-// implementation (would timer interrupts really help? when?)
 void run_sequence() {
-    // TODO probably add other parameters to have this go low periodically too,
-    // if allowing recovery from laser power actually has a place...
     if (recording_indicator_pin) {
         digitalWrite(recording_indicator_pin, HIGH);
     }
 
-    // TODO TODO was the casting the serial.prints did with the same rhs values
-    // actually necessary (needed here?)?
     unsigned long pre_pulse_us = settings.control.timing.pre_pulse_us;
     unsigned long pulse_us = settings.control.timing.pulse_us;
     unsigned long post_pulse_us = settings.control.timing.post_pulse_us;
@@ -450,8 +354,6 @@ void run_sequence() {
     bool using_pulse_train = (pulse_train_on_us > 0) && (pulse_train_off_us > 0);
 
     #ifdef DEBUG_PRINTS
-    // TODO just do some tests that are near uint32 max (unsigned long) to check
-    // i'm not messing some implicit conversion
     Serial.print("pre_pulse_us: ");
     Serial.print(pre_pulse_us);
     Serial.print(", pulse_us: ");
@@ -506,7 +408,8 @@ void run_sequence() {
         }
     }
 
-    // TODO maybe sure this is on a pin that bootloader doesn't send high
+    // recording_indicator_pin should not be a pin the bootloader drives (e.g. 13, the LED),
+    // or resets would look like recording triggers.
     if (recording_indicator_pin) {
         digitalWrite(recording_indicator_pin, LOW);
     }
@@ -514,13 +417,8 @@ void run_sequence() {
     finish();
 }
 
-// TODO maybe somehow check that this is consistent w/ type of values defined in
-// olf.options? (or define it in arduino compilation args, maybe just leaving it
-// undefined otherwise, and then parse from *.options in python, the same way
-// i'm planning on doing some of the validation)
+// One per possible value of the uint8_t pins (PinGroup.pins int_size:IS_8 in olf.options).
 const uint16_t MAX_NUM_PINS = 256;
-// TODO maybe implement this as bitmask instead?
-// TODO does it actually matter if we initialize this (currently do in setup)?
 bool unique_output_pins[MAX_NUM_PINS];
 
 void setup() {
@@ -535,11 +433,11 @@ void setup() {
     // recording_indicator_pin as ~1-2v, and that triggers it). these should be
     // recording_indicator_pin and timing_output_pin, with the settings i'm
     // currently using.
-    // TODO 2022-04-04: delete, but test it doesn't break the upstairs setup, where pin
-    // 33 is actually recording_indicator_pin. downstairs currently is using 36 for
-    // that, which isn't mentioned here, so it would seem to be unnecessary (though
-    // maybe it could fix that issue where the recording ~randomly seems to not trigger
-    // sometimes? or is that just bad wiring?)
+    // Hack: drives some pins used as recording_indicator_pin / timing_output_pin on our rigs
+    // (e.g. 33 upstairs) LOW before Settings arrive, since floating inputs (~1-2V) can
+    // trigger ThorSync recording. Only remove after testing on those rigs. NOTE: this also
+    // drives pin 20 (external_timing_pin), which would fight an external timing source
+    // until Settings are decoded.
     pinMode(20, OUTPUT);
     pinMode(21, OUTPUT);
     pinMode(30, OUTPUT);
@@ -557,24 +455,13 @@ void setup() {
     Serial.begin(115200);
     Serial.println(version_str);
 
-    // TODO maybe print some message to identify this device? maybe even available pins
-    // (though not sure how to calculate... maybe just hardcode based on a few hardware
-    // targets?)?
-
     // If `i` is of type uint8_t, with MAX_NUM_PINS == 256, this seems to not
     // terminate (presumably because wraparound at the very last i++ (when loop
     // should be broken out of, without any more executions of body).
-    // TODO maybe use something like peterpolidoro's array / a similar class of
-    // will's here?
     for (uint16_t i=0; i<MAX_NUM_PINS; i++) {
       unique_output_pins[i] = false;
     }
 
-    // TODO does nanopb generate appropriate min message sizes?
-    // or some way to do something like that? (don't think so)
-    // TODO just parse the varint size first and wait until we have that many
-    // bytes available before decoding? (or modify pb_decode_ex / stuff it calls
-    // to achieve that?)
     while (Serial.available() < 1) {};
     decode(&stream, Settings_fields, &settings);
 
@@ -674,8 +561,6 @@ void setup() {
     if (follow_hardware_timing) {
         pinMode(external_timing_pin, INPUT);
 
-        // TODO does this persist across resets? need to explicitly initialize
-        // it detached or something?
         attachInterrupt(external_timing_interrupt, external_timing_isr, CHANGE);
     }
 
@@ -714,11 +599,6 @@ void loop() {
         #endif
         last_isr_count = isr_count;
     }
-    // TODO maybe wait until next high transition / python closing serial
-    // connection (doesn't seem to be a great way to detect latter, unless
-    // sending a heartbeat or something from the host)? or just stay low? (cause
-    // pin 13 flashes in boot loader, so it'll flash in the end of the last
-    // trial...)
     if (pin_seq_idx == pin_seq.pin_groups_count) {
         // TODO TODO TODO make this delay configurable with a parameter
         // (right now, this is mainly to deal w/ the timing output pin going

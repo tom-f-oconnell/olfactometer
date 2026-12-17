@@ -11,5 +11,4 @@ Vagrant.configure("2") do |config|
     v.linked_clone = true
   end
 
-  # TODO run scripts/install_18.04_deps.sh and test after
 end

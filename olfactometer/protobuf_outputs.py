@@ -6,7 +6,9 @@ modules import the generated code, so this needs to run before any of them are i
 Otherwise, the first run after a change to olf.proto would use the old definitions.
 """
 
-from os.path import abspath, join, realpath, split
+import hashlib
+from importlib import metadata
+from os.path import abspath, exists, join, realpath, split
 import subprocess
 import sys
 
@@ -14,17 +16,35 @@ import sys
 THIS_PACKAGE_DIR = split(abspath(realpath(__file__)))[0]
 
 
-# TODO rename from 'outputs' to 'python' or something, if this isn't also generating C
-# side of things
+def _stamp(proto_file):
+    """Returns str that changes iff olf.proto or the installed protobuf tools do.
+    """
+    with open(proto_file, 'rb') as f:
+        proto_hash = hashlib.sha256(f.read()).hexdigest()
+
+    versions = []
+    for dist in ('protobuf', 'grpcio-tools'):
+        try:
+            versions.append(f'{dist}=={metadata.version(dist)}')
+        except metadata.PackageNotFoundError:
+            versions.append(f'{dist} not found')
+
+    return '\n'.join([proto_hash] + versions) + '\n'
+
+
 def generate_protobuf_outputs():
-    # TODO maybe only do this if installed editable / not installed and being
-    # used from within source tree? (would probably have to be a way to include
-    # build in setup.py... and not sure there is)
-    # TODO only do this if proto_file has changed since the python outputs have
-    # TODO TODO wait, why doesn't this need to use the nanopdb_generator, or
-    # otherwise reference that? doesn't it need to be symmetric w/ firmware
-    # definitions generated via nanopb?
+    """Generates olf_pb2.py from olf.proto, unless it is already current.
+    """
     proto_file = join(THIS_PACKAGE_DIR, 'olf.proto')
+    output_file = join(THIS_PACKAGE_DIR, 'olf_pb2.py')
+    stamp_file = join(THIS_PACKAGE_DIR, 'olf_pb2.stamp')
+
+    stamp = _stamp(proto_file)
+    if exists(output_file) and exists(stamp_file):
+        with open(stamp_file, 'r') as f:
+            if f.read() == stamp:
+                return
+
     proto_path, _ = split(proto_file)
     # Using the protoc from grpcio-tools, rather than any installed on the system, so
     # that the generated code matches the installed protobuf version.
@@ -35,3 +55,6 @@ def generate_protobuf_outputs():
     failure = bool(p.returncode)
     if failure:
         raise RuntimeError(f'generating python code from {proto_file} failed')
+
+    with open(stamp_file, 'w') as f:
+        f.write(stamp)
