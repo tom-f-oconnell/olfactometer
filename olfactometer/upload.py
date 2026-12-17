@@ -206,9 +206,35 @@ def driver_board_ports(any_serial=False):
     return first_channel_ports
 
 
+# USB VID/PID -> FQBN, for genuine boards (from the Arduino AVR core's boards.txt), to
+# find them without arduino-cli.
+KNOWN_USB_BOARDS = {
+    **{(vid, pid): 'arduino:avr:mega' for vid in (0x2341, 0x2A03)
+        for pid in (0x0010, 0x0042, 0x0210, 0x0242)
+    },
+    **{(vid, pid): 'arduino:avr:uno' for vid in (0x2341, 0x2A03)
+        for pid in (0x0043, 0x0001, 0x0243, 0x006A)
+    },
+}
+
+
+def known_usb_boards():
+    """Returns list of (port, fqbn) for each genuine Mega / Uno, by USB IDs alone.
+    """
+    from serial.tools import list_ports
+    return [(p.device, KNOWN_USB_BOARDS[(p.vid, p.pid)]) for p in list_ports.comports()
+        if (p.vid, p.pid) in KNOWN_USB_BOARDS
+    ]
+
+
 def arduino_cli_boards():
     """Returns list of (port, fqbn) for each board arduino-cli recognizes.
+
+    Without arduino-cli, those `known_usb_boards` finds.
     """
+    if not arduino_cli_available():
+        return known_usb_boards()
+
     board_list_cmd = 'arduino-cli board list --format json'
     # This will raise error if command fails.
     boards = json.loads(check_output(board_list_cmd.split()).decode())

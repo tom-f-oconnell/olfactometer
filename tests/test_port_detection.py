@@ -41,6 +41,7 @@ def windows_ft4232h(first=3, serial='OLF0001'):
 def fake(monkeypatch):
     def set_hardware(cli_boards=(), comports=(), windows=False):
         monkeypatch.setattr(upload, 'check_output', lambda *_: cli_json(*cli_boards))
+        monkeypatch.setattr(upload, 'arduino_cli_available', lambda: True)
         monkeypatch.setattr('serial.tools.list_ports.comports', lambda: list(comports))
         monkeypatch.setattr(util, 'in_windows', lambda: windows)
         # (exists only checked for a passed port, before any listing)
@@ -159,3 +160,18 @@ def test_port_compared_through_links(fake, tmp_path):
     assert upload.get_port_and_fqbn(port=str(link)) == (
         str(link), upload.DRIVER_BOARD_FQBN
     )
+
+
+def test_without_arduino_cli(fake, monkeypatch):
+    mega = SimpleNamespace(device='COM4', vid=0x2341, pid=0x0042, location=None,
+        serial_number='85036313530351F0B1A1'
+    )
+    clone = SimpleNamespace(device='COM5', vid=0x1A86, pid=0x7523, location=None,
+        serial_number=None
+    )
+    fake(comports=[mega, clone] + windows_ft4232h(first=6), windows=True)
+    monkeypatch.setattr(upload, 'arduino_cli_available', lambda: False)
+    monkeypatch.setattr(upload, 'check_output', lambda *_: pytest.fail('ran arduino-cli'))
+    with pytest.raises(IOError, match='multiple'):
+        upload.get_port_and_fqbn()
+    assert upload.get_port_and_fqbn(port='COM4') == ('COM4', 'arduino:avr:mega')
