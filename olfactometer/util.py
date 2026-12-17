@@ -369,7 +369,8 @@ def argparse_run_args(parser: Optional[ArgumentParser] = None, *,
     argparse_arduino_id_args(parser)
 
     parser.add_argument('-u', '--upload', action='store_true', dest='do_upload',
-        help='also uploads Arduino code before running'
+        help='upload firmware before running, even if the board already has the '
+        'current version (which is otherwise checked, and uploaded only if needed)'
     )
 
     if wait_option:
@@ -380,16 +381,10 @@ def argparse_run_args(parser: Optional[ArgumentParser] = None, *,
 
     parser.add_argument('-v', '--verbose', action='store_true')
 
-    if _DEBUG:
-        # TODO TODO uncomment if i restore upload.version_str to a working state
-        '''
-        parser.add_argument('-a', '--allow-version-mismatch', action='store_true',
-            default=False, help='unless passed, git hash of arduino code will be '
-            'checked against git hash of python code, and it will not let you '
-            'proceed unless they match. re-upload arduino code with clean '
-            '"git status" to fix mismatch without this flag.'
-        )
-        '''
+    parser.add_argument('-a', '--allow-version-mismatch', action='store_true',
+        help='do not check the firmware version on the board (or upload firmware if '
+        'it is not current). for testing firmware uploaded some other way.'
+    )
 
     return parser
 

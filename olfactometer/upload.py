@@ -2,17 +2,18 @@
 
 from subprocess import Popen, DEVNULL, check_output
 import os
-from os.path import join, split, splitext, exists, abspath, realpath
+from os.path import join, split, splitext, exists, abspath, realpath, relpath
 import glob
 import shutil
 import tempfile
 import warnings
 import sys
+import hashlib
 import json
 import re
 
 import olfactometer
-from olfactometer import util, THIS_PACKAGE_DIR
+from olfactometer import util, stk500v2, THIS_PACKAGE_DIR
 
 
 # TODO see note above similar line in util.py as to whether to try replacing
@@ -39,26 +40,13 @@ def generate_nanopb_code(sketch_dir):
     # just something used internally by protoc.)
     proto_path, _ = split(proto_file)
 
-    # (would need to specify in setup.py package_data if we wanted to use this
-    # version from our nanopb git submodule)
-    #nanopb_generator_cmd = 'python {nanopb_dir}/generator/nanopb_generator.py'
-
-    # This executable is installed when you install nanopb from PyPi.
-    nanopb_generator_cmd = 'nanopb_generator'
-
-    nanopb_generator_args = \
-        f' --output-dir={sketch_dir} -I {proto_path} {proto_file}'
-
-    full_cmd = nanopb_generator_cmd + nanopb_generator_args
-    print(full_cmd)
-
-    # TODO need to check if files that would be outputs of nanopb generator
-    # already exist? i assume it would just overwrite them (which is fine)?
-
-    # TODO test this .split() method doesn't break if there are spaces in either
-    # the sketch_dir or proto_file path (maybe just use shell=True if so, and
-    # don't split()?)
-    p = Popen(full_cmd.split(), stdout=DEVNULL)
+    # From the nanopb PyPI package. Run as a module of this Python, so it is found
+    # even if the venv's scripts directory is not on the PATH.
+    cmd = [sys.executable, '-m', 'nanopb.generator.nanopb_generator',
+        f'--output-dir={sketch_dir}', '-I', proto_path, proto_file
+    ]
+    print(' '.join(cmd))
+    p = Popen(cmd, stdout=DEVNULL)
     p.communicate()
 
     failure = bool(p.returncode)
@@ -338,275 +326,185 @@ def get_port_and_fqbn(port=None, fqbn=None, will_upload=True):
     return found_port, found_fqbn
 
 
-def yes_or_no(question):
-    while True:
-        reply = str(input(question + ' (y/n): ')).lower().strip()
-        if reply[:1] == 'y':
-            return True
-        elif reply[:1] == 'n':
-            return False
-        else:
-            print('Please answer y/n')
+# Files the firmware is built from (relative to the package), as in setup.py
+# package_data.
+FIRMWARE_SOURCE_GLOBS = ('olf.proto', 'olf.options', 'firmware/olfactometer/*',
+    'nanopb/*.h', 'nanopb/*.c', 'nanopb-arduino/src/*.h', 'nanopb-arduino/src/*.cpp'
+)
+PREBUILT_DIR = join(THIS_PACKAGE_DIR, 'firmware', 'prebuilt')
+# Boards CI builds firmware for, and stk500v2 can upload to.
+PREBUILT_FQBNS = ('arduino:avr:mega',)
 
 
-# TODO maybe copy current dir (w/ git info) to tempfile dir and change that in
-# various ways to unit test?
-# TODO could also maybe use `hub` cli tool to automate some github side parts of
-# the test (if that wouldn't be too crazy...)
-def is_repo_current(repo, warn=True):
-    """Fetches from remote and checks if local repo is up-to-date.
+def _canonical_fqbn(fqbn):
+    return ':'.join(fqbn.split(':')[:3])
 
-    Args:
-    repo (`git.Repo`): `gitpython` `Repo` object
 
-    Returns True or False.
+def firmware_version(fqbn, arduino_debug_prints=False):
+    """Returns str identifying firmware built from the current sources, for a board.
+
+    A hash of the firmware sources (line endings normalized, so a Windows git checkout
+    matches), the board, and build flags. It is compiled into the firmware, which
+    prints it on reset, so `olf` can tell whether the firmware needs uploading.
     """
-    # TODO fetch w/ no authentication even if git auth currently set to ssh, if
-    # possible (to not need to type in password for key)
-    # (possible in case where it's public at least?)
-    fetch_info_list = repo.remotes.origin.fetch()
+    h = hashlib.sha256()
+    paths = sorted({p for g in FIRMWARE_SOURCE_GLOBS
+        for p in glob.glob(join(THIS_PACKAGE_DIR, g))
+    })
+    for path in paths:
+        rel = relpath(path, THIS_PACKAGE_DIR).replace(os.sep, '/')
+        with open(path, 'rb') as f:
+            content = f.read().replace(b'\r\n', b'\n')
+        h.update(rel.encode() + b'\0' + content + b'\0')
 
-    # TODO test whether the fetch is required here (if actually behind)
-    # (and if not, why not?)
-    # https://stackoverflow.com/questions/17224134
-    commits_behind = list(repo.iter_commits('master..origin/master'))
+    h.update(_canonical_fqbn(fqbn).encode())
+    if arduino_debug_prints:
+        h.update(b'\0DEBUG_PRINTS')
 
-    up_to_date = len(commits_behind) == 0
-    if not up_to_date and warn:
-        warnings.warn('Github version has updates available!')
-
-    return up_to_date
+    return h.hexdigest()[:16]
 
 
-no_clean_hash_str = 'no_clean_git_version'
-no_version_available_str = 'no_version_available'
-# TODO might make more sense to move to util
-# TODO TODO TODO maybe i should have another version string which is just a hash
-# of all of the code (maybe processed to exclude stuff like comments before
-# hashing)? might be much easier to get to work w/ pip installed deployments
-# than anything involving git...
-def version_str(update_check=False, update_on_prompt=False):
-    """Returns either git hash of this repo or a str indicating none was usable.
+def prebuilt_hex_path(fqbn, version):
+    return join(PREBUILT_DIR, f"{_canonical_fqbn(fqbn).replace(':', '_')}-{version}.hex")
+
+
+def arduino_cli_available():
+    return shutil.which('arduino-cli') is not None
+
+
+def compile_and_upload(sketch_dir, arduino_lib_dir, build_root, fqbn, port=None,
+    output_dir=None, show_properties=False, arduino_debug_prints=False,
+    verbose=False):
+    """Compiles the sketch with arduino-cli, and uploads it if `port` is passed.
+
+    If `output_dir` is passed, the compiled .hex (and other outputs) are saved there.
     """
-    # TODO TODO TODO need search_parent_directories in git.Repo call below? or
-    # can i get away without it, maybe with some other processing? cause with
-    # it, if i have olfactometer installed in a venv contained inside another
-    # git repo, this returns the git hash for THAT project! (disabling all the
-    # version checking until this is fixed / i have some way to get a sensible
-    # version when deploying via pip)
-    # (some other TODOs below related to above...)
-    return no_version_available_str
-
-    # NOTE: code below here (in this function) is currently unreachable
-    raise NotImplementedError
-
-    if update_on_prompt:
-        update_check = True
-
-    if not util.in_docker:
-        # Need to import this here because otherwise there is an ImportError
-        # that complains about lack of git executable (which we don't need in
-        # Docker case anyway)
-        import git
-        # TODO test this import path also works on my ubuntu installations
-        from git.exc import InvalidGitRepositoryError
-
-        # TODO TODO fix so this branch can work in case where script is
-        # installed via pip (not editable), and in particular on windows.
-        # not sure how i didn't seem to have the same issue on ubuntu, even
-        # though "olf" should still have been under some site-packages directory
-        # or something like that there too...
-        # git.exc.InvalidGitRepositoryError: C:\Users\tom\AppData\Local\
-        # Packages\PythonSoftwareFoundation.Python.3.8_qbz5n2kfra8p0\
-        # LocalCache\local-packages\Python38\site-packages\olfactometer
-        try:
-            repo = git.Repo(THIS_PACKAGE_DIR, search_parent_directories=True)
-        except InvalidGitRepositoryError:
-            # TODO maybe use pip x.y.z version in this case?
-            # or have a file w/ version that gets bumped somehow / generated at
-            # build time, maybe in a step before pip based setup.py invocation?
-            warnings.warn('version_str could not find a version')
-            return no_version_available_str
-
-        # TODO check! this was hack to fix update_check undefined error. seems
-        # ok tho.
-        up_to_date = True
-        #
-        if update_check:
-            up_to_date = is_repo_current(repo)
-
-        if repo.is_dirty():
-            if not up_to_date and update_on_prompt:
-                raise RuntimeError('can not update because of uncommitted '
-                    'changes'
-                )
-
-            warnings.warn('repo has uncommitted changes so not checking / '
-                'uploading git hash! only use for testing.'
-            )
-            return no_clean_hash_str
-        else:
-            if not up_to_date and update_on_prompt:
-                do_update = yes_or_no('Pull changes from Github?')
-                if do_update:
-                    # TODO check this works
-                    repo.remotes.origin.pull()
-                    print('Changes pulled from Github. Please re-run script.')
-                    sys.exit()
-
-        current_hash = repo.head.object.hexsha
-        return current_hash
-    else:
-        if update_check:
-            # TODO TODO implement similar thing for docker (check docker hub)
-            warnings.warn('update checking not available in docker version')
-
-        # Should be set with a command line argument in docker_build.sh
-        gh_var = 'OLFACTOMETER_VERSION_STR'
-        assert gh_var in os.environ
-        vstr = os.environ[gh_var]
-        # TODO maybe further check that it's either no_clean_hash_str or
-        # something that could be a git hash
-        assert len(vstr) > 0, f'{gh_var} not set in Docker build!'
-        return vstr
-
-
-# TODO maybe thread fqbn through args so arduino-cli lookup not always needed
-def upload(sketch_dir, arduino_lib_dir, fqbn=None, port=None,
-    build_root=None, dry_run=False, show_properties=False,
-    arduino_debug_prints=False, verbose=False):
-
-    # TODO maybe just like arduino-cli handle the build + build_cache_path now?
-    # (at least, if they'll both be under my root tmpdir anyway...)
-
-    if build_root is None:
-        # TODO TODO TODO make sure there are no windows-specific problems with
-        # this usage of TemporaryDirectory, as there may have been w/
-        # NamedTemp...
-        td_tmp_build_dir = tempfile.TemporaryDirectory()
-        build_root = td_tmp_build_dir.name
-    else:
-        td_tmp_build_dir = None
-
-    # This does need to be absolute (tmp_build_dir path is absolute I'm
-    # assuming, from behavior of <tempfile.TemporaryDirectory>.name)
+    # Needs to be absolute
     build_path = join(build_root, 'build')
-    if exists(build_path):
-        shutil.rmtree(build_path)
-
-    # arduino-cli's default seemed to be <sketch_dir>/build for me.
-    # might depend on where it was run from though?
     build_cache_path = join(build_root, 'build-cache')
-    if exists(build_cache_path):
-        shutil.rmtree(build_cache_path)
+    for d in (build_path, build_cache_path):
+        if exists(d):
+            shutil.rmtree(d)
 
-    port, fqbn = get_port_and_fqbn(port=port, fqbn=fqbn,
-        will_upload=not (dry_run or show_properties)
+    cmd = (f'arduino-cli compile -b {fqbn} "{sketch_dir}" '
+        f'--libraries "{arduino_lib_dir}" '
+        f'--build-path "{build_path}" --build-cache-path "{build_cache_path}"'
     )
+    if output_dir is not None:
+        cmd += f' --output-dir "{output_dir}"'
 
-    cmd = (f'arduino-cli compile -b {fqbn} {sketch_dir} '
-        f'--libraries {arduino_lib_dir} '
-        f'--build-path {build_path} --build-cache-path {build_cache_path}'
-    )
     if show_properties:
         cmd += ' --show-properties'
 
-    quiet = False
-    if quiet:
-        # This doesn't remove the new (colored) prints showing libraries/platform used
-        # (which I've seen after switching to arduino-cli 0.32)
-        cmd += ' --quiet'
-
-    extra_flag_list = []
-
-    vstr = version_str()
-    print(f'Version string being compiled into firmware: {vstr}')
-
-    extra_flag_list.append(f'-DOLFACTOMETER_VERSION_STR={vstr}')
-
+    version = firmware_version(fqbn, arduino_debug_prints)
+    print(f'Firmware version: {version}')
+    extra_flags = f'-DOLFACTOMETER_VERSION_STR={version}'
     if arduino_debug_prints:
-        extra_flag_list.append('-DDEBUG_PRINTS')
+        extra_flags += ' -DDEBUG_PRINTS'
 
-    if len(extra_flag_list) > 0:
-        extra_flags = ' '.join(extra_flag_list)
-        # Was between this and compiler.c.extra_flags and / or
-        # compiler.cpp.extra_flags. I'm assuming this sets both of those?
-        # https://github.com/arduino/arduino-cli/issues/210 warns that this can
-        # / will override similar flags specified in boards.txt, though I'm not
-        # sure that will be an issue we encounter.
-        cmd += f' --build-property build.extra_flags="{extra_flags}"'
+    # https://github.com/arduino/arduino-cli/issues/210 warns that this can override
+    # similar flags specified in boards.txt (not an issue for the boards used so far).
+    cmd += f' --build-property build.extra_flags="{extra_flags}"'
 
     if verbose:
         cmd += ' -v'
 
-    upload_args = f' -u -t -p {port}'
-    if not (dry_run or show_properties):
-        cmd += upload_args
+    if port is not None and not show_properties:
+        cmd += f' -u -t -p {port}'
 
     print(cmd)
-
-    # TODO add error handling for case when arduino was just plugged in and we
-    # are still getting:
-    # avrdude: ser_open(): can't open device "/dev/ttyACM0": Device or resource
-    # busy
-    # ioctl("TIOCMGET"): Inappropriate ioctl for device
-    # (some resetting we can do? or just wait?)
-
-    # TODO parse output to check the -t flag indicated successful verification
-    # (if returncode is sufficient, no need...)
-
-    # could maybe go back to shell=False if i didn't just cmd.split(), and maybe
-    # included all of the portion that needed quoting in one part. switched to
-    # shell=True because this is the only way i found (so far) to get both
-    # preprocessor defines above (the -D... args) to work together.
+    # shell=True, as the only way found to get both -D flags passed together.
     p = Popen(cmd, shell=True)
     p.communicate()
 
-    if td_tmp_build_dir is None:
-        if exists(build_path):
-            shutil.rmtree(build_path)
+    for d in (build_path, build_cache_path):
+        if exists(d):
+            shutil.rmtree(d)
 
-        if exists(build_cache_path):
-            shutil.rmtree(build_cache_path)
-    else:
-        # This should delete the contents, as in the if above, without needing
-        # to do so explicitly.
-        td_tmp_build_dir.cleanup()
-
-    # This p.returncode is set by p.communicate() above.
-    failure = bool(p.returncode)
-    if failure:
+    if p.returncode:
         raise RuntimeError('compilation or upload failed')
 
 
 def main(port=None, fqbn=None, dry_run=False, show_properties=False,
-    arduino_debug_prints=False, build_root=None, use_symlinks=True,
+    arduino_debug_prints=False, build_root=None, use_symlinks=True, output_dir=None,
     verbose=False):
-
-    if build_root is None:
-        # TODO will this just err if it can't be created?
-        # (if not, maybe check exists?)
-        td_tmp_build_dir = tempfile.TemporaryDirectory()
-        # This should exist for the lifetime of any calling code.
-        build_root = td_tmp_build_dir.name
-    else:
-        td_tmp_build_dir = None
-        build_root = abspath(build_root)
-
-    # A temporary directory the .ino will get copied to for build.
-    sketch_dir = join(build_root, 'olfactometer')
-    arduino_lib_dir = join(build_root, 'libraries')
-
-    # This function will create the folders at the paths in the sketch_dir and
-    # arduino_lib_dir arguments.
-    make_arduino_sketch_and_libraries(sketch_dir, arduino_lib_dir,
-        use_symlinks=use_symlinks
+    """Compiles the firmware with arduino-cli, and uploads it unless `dry_run`.
+    """
+    port, fqbn = get_port_and_fqbn(port=port, fqbn=fqbn,
+        will_upload=not (dry_run or show_properties)
     )
 
-    upload(sketch_dir, arduino_lib_dir, build_root=build_root,
-        port=port, fqbn=fqbn, dry_run=dry_run, show_properties=show_properties,
-        arduino_debug_prints=arduino_debug_prints, verbose=verbose
-    )
-    if td_tmp_build_dir is not None:
-        td_tmp_build_dir.cleanup()
+    with tempfile.TemporaryDirectory() as tmp_root:
+        build_root = tmp_root if build_root is None else abspath(build_root)
 
+        sketch_dir = join(build_root, 'olfactometer')
+        arduino_lib_dir = join(build_root, 'libraries')
+        make_arduino_sketch_and_libraries(sketch_dir, arduino_lib_dir,
+            use_symlinks=use_symlinks
+        )
+        compile_and_upload(sketch_dir, arduino_lib_dir, build_root, fqbn,
+            port=None if dry_run else port, output_dir=output_dir,
+            show_properties=show_properties,
+            arduino_debug_prints=arduino_debug_prints, verbose=verbose
+        )
+
+
+def build_hex(fqbn, hex_path, verbose=False):
+    """Compiles the firmware for `fqbn` with arduino-cli, and saves its .hex.
+    """
+    with tempfile.TemporaryDirectory() as output_dir:
+        main(fqbn=fqbn, dry_run=True, use_symlinks=False, output_dir=output_dir,
+            verbose=verbose
+        )
+        hexes = [f for f in glob.glob(join(output_dir, '*.hex'))
+            if 'with_bootloader' not in f
+        ]
+        assert len(hexes) == 1, hexes
+        os.makedirs(split(hex_path)[0], exist_ok=True)
+        shutil.copyfile(hexes[0], hex_path)
+
+
+def build_prebuilt(verbose=False):
+    """Builds a .hex for each of PREBUILT_FQBNS, unless one for the current sources
+    already exists, and removes the old ones. Returns list of paths written.
+    """
+    written = []
+    for fqbn in PREBUILT_FQBNS:
+        hex_path = prebuilt_hex_path(fqbn, firmware_version(fqbn))
+        if exists(hex_path):
+            print(f'{hex_path} is current')
+            continue
+
+        build_hex(fqbn, hex_path, verbose=verbose)
+        for old in glob.glob(prebuilt_hex_path(fqbn, '*')):
+            if old != hex_path:
+                os.remove(old)
+        print(f'Wrote {hex_path}')
+        written.append(hex_path)
+
+    return written
+
+
+def upload_firmware(port, fqbn, arduino_debug_prints=False, verbose=False):
+    """Uploads firmware for the current sources, prebuilt if available.
+
+    Without a prebuilt .hex for the current sources (e.g. after changing the firmware,
+    until CI builds it), compiles with arduino-cli instead.
+    """
+    hex_path = prebuilt_hex_path(fqbn, firmware_version(fqbn))
+    if (not arduino_debug_prints and _canonical_fqbn(fqbn) in stk500v2.SUPPORTED_BOARDS
+        and exists(hex_path)):
+
+        print(f'Uploading {relpath(hex_path, THIS_PACKAGE_DIR)} to {port}')
+        stk500v2.upload(port, hex_path, fqbn=fqbn, verbose=verbose)
+        return
+
+    if not arduino_cli_available():
+        raise RuntimeError(f'no prebuilt firmware for the current version, for {fqbn} '
+            '(if it was just changed, wait for CI to build it, and pull), and '
+            'arduino-cli (to compile it) is not installed'
+        )
+
+    main(port=port, fqbn=fqbn, arduino_debug_prints=arduino_debug_prints,
+        verbose=verbose
+    )

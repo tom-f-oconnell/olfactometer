@@ -428,6 +428,51 @@ def check_need_to_preprocess_config(config, hardware_config=None, verbose=False)
 # version, if/when doing things that way (e.g. catch the case where the version
 # of util.py from the cwd, if cwd=~/src/olfactometer) has changes not reflected
 # in the version of the installed `olf` script)
+def _read_version(ser, timeout_s):
+    """Returns the version line the firmware prints on reset, or None on timeout.
+    """
+    start_s = time.time()
+    while time.time() - start_s <= timeout_s:
+        line = ser.readline()
+        if len(line) > 0:
+            return line.decode(errors='replace').strip()
+    return None
+
+
+def connect(port, fqbn, check_version=True, timeout_s=2.0, verbose=False):
+    """Returns open `serial.Serial` to the firmware, uploading it first if needed.
+
+    Opening the port resets the board, after which the firmware prints its version.
+    If that is not the version for the current sources (or nothing is printed), the
+    firmware is uploaded, unless `check_version=False`.
+    """
+    expected = upload.firmware_version(fqbn)
+    for attempt in range(2):
+        ser = serial.Serial(port, baud_rate, timeout=0.1)
+        version = _read_version(ser, timeout_s)
+        if verbose:
+            print(f'Firmware version: {version} (current: {expected})')
+
+        if version is not None and (version == expected or not check_version):
+            return ser
+
+        ser.close()
+        if not check_version or attempt > 0:
+            break
+
+        if version is None:
+            print(f'No response from board within {timeout_s:.1f}s. Uploading firmware.')
+        else:
+            print(f'Firmware version {version} is not current ({expected}). Uploading.')
+        upload.upload_firmware(port, fqbn, verbose=verbose)
+
+    if version is None:
+        raise RuntimeError(f'board did not respond within {timeout_s:.1f} seconds')
+    raise RuntimeError(f'firmware version still {version} after upload, not '
+        f'{expected}'
+    )
+
+
 baud_rate = None
 def run(config, port=None, fqbn=None, do_upload=False, timeout_s=2.0,
     pause_before_start=True, check_set_flows=False, allow_version_mismatch=False,
@@ -547,49 +592,12 @@ def run(config, port=None, fqbn=None, do_upload=False, timeout_s=2.0,
 
     port, fqbn = upload.get_port_and_fqbn(port=port, fqbn=fqbn)
 
-    # TODO maybe factor all this first_run stuff into its own fn and call before
-    # first run() call in sequence case, so the first "Config file: ..." doesn't
-    # have the warnings and baud rate between it and the rest (for consistency)?
     if _first_run:
         if allow_version_mismatch:
-            # TODO maybe just err if not _DEBUG then?
-            warnings.warn('allow_version_mismatch should only be used for '
-                'debugging!'
+            warnings.warn('not checking firmware version (or uploading it if it '
+                'differs)'
             )
 
-        # TODO maybe move this function in here...
-        py_version_str = upload.version_str()
-        # update check not working yet
-        #py_version_str = upload.version_str(update_check=True, update_on_prompt=True)
-
-        if do_upload:
-            # TODO save file modification time at upload and check if it has
-            # changed before re-uploading with this flag... (just to save
-            # program memory life...) (docker couldn't use...)
-
-            # TODO maybe refactor back and somehow have a new section of
-            # argparser filled in without flags here, indicating they are upload
-            # specific flags. idiomatic way to do that? subcommand?
-
-            # This raises a RuntimeError if the compilation / upload returns a
-            # non-zero exit status, stopping further steps here, as intended.
-            upload.main(port=port, fqbn=fqbn, verbose=verbose)
-
-        # TODO TODO also lookup latest hash on github and check that it's not in
-        # any of the hashes in our history (git log), and warn / prompt about
-        # update if github version is newer
-
-        if (not allow_version_mismatch and py_version_str == upload.no_clean_hash_str):
-
-            # TODO try to move this error to before upload would happen
-            # (if upload is requested)
-            raise ValueError('can not run with uncommitted changes without '
-                'allow_version_mismatch (-a), which is only for debugging. '
-                'please commit and re-upload.'
-            )
-
-        # TODO validate before upload.main call? should upload be doing it's own
-        # similar validation?
         validation.validate_port(port)
 
         # This is set into a global variable, so that on subsequent config files
@@ -598,6 +606,15 @@ def run(config, port=None, fqbn=None, do_upload=False, timeout_s=2.0,
         baud_rate = util.parse_baud_from_sketch()
         if verbose:
             print(f'Baud rate (parsed from Arduino sketch): {baud_rate}\n')
+
+        if do_upload:
+            upload.upload_firmware(port, fqbn, verbose=verbose)
+
+    # Before any Enter prompt, so any upload happens before then. The port stays open
+    # (the firmware waits for its messages), so it is reset only once.
+    ser = connect(port, fqbn, check_version=not allow_version_mismatch,
+        timeout_s=timeout_s, verbose=verbose
+    )
 
     expected_duration_s = util.time_config_will_take_s(all_required_data, print_=True)
 
@@ -712,47 +729,7 @@ def run(config, port=None, fqbn=None, do_upload=False, timeout_s=2.0,
         if pressure_monitor is not None:
             pressure_monitor.add_sensor_reading(reading)
 
-    # TODO TODO define some class that has its own context manager that maybe
-    # essentially wraps the Serial one? (just so people don't need that much
-    # boilerplate, including explicit calls to pyserial, when using this in
-    # other python code)
-    with serial.Serial(port, baud_rate, timeout=0.1) as ser:
-        if verbose:
-            print('Connected')
-
-        connect_time_s = time.time()
-
-        while True:
-            version_line = ser.readline()
-            if len(version_line) > 0:
-                arduino_version_str = version_line.decode().strip()
-                break
-
-            if time.time() - connect_time_s > timeout_s:
-                raise RuntimeError('arduino did not respond within '
-                    f'{timeout_s:.1f} seconds. have you uploaded the code? '
-                    're-run with -u if not.'
-                )
-
-        if _first_run:
-            if not allow_version_mismatch:
-                    if arduino_version_str == upload.no_clean_hash_str:
-                        raise ValueError('arduino code came from dirty git'
-                            ' state. please commit and re-upload.'
-                        )
-                    if py_version_str != arduino_version_str:
-                        raise ValueError('version mismatch (Python: '
-                            f'{py_version_str}, Arduino: {arduino_version_str}'
-                            ')! please re-upload (add the -u flag)!'
-                        )
-
-            elif verbose:
-                # TODO make sure this doesn't cause windows case to fail
-                # (because these are not defined) if verbose=True. might need to
-                # move things around a bit.
-                print('Python version:', py_version_str)
-                print('Arduino version:', arduino_version_str)
-
+    with ser:
         write_message(ser, settings, ignore_ack=ignore_ack, verbose=verbose)
 
         write_message(ser, pin_sequence, ignore_ack=ignore_ack, verbose=verbose)

@@ -1,0 +1,66 @@
+# Builds the firmware for the current sources (see upload.build_prebuilt), and commits
+# it to olfactometer/firmware/prebuilt, so `olf` can upload it without arduino-cli.
+name: Build firmware
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - 'olfactometer/olf.proto'
+      - 'olfactometer/olf.options'
+      - 'olfactometer/firmware/**'
+      - 'olfactometer/nanopb'
+      - 'olfactometer/nanopb-arduino'
+      - 'olfactometer/upload.py'
+      - 'scripts/build_prebuilt_firmware.py'
+      - '.github/workflows/firmware.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+# One at a time, so each builds on the last one's commit.
+concurrency:
+  group: firmware
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          # Latest commit on the branch (not only the one that triggered this run), so
+          # older prebuilt firmware is removed.
+          ref: ${{ github.ref_name }}
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - uses: arduino/setup-arduino-cli@v2
+        with:
+          version: '1.1.1'
+
+      - run: arduino-cli core update-index && arduino-cli core install arduino:avr@1.8.6
+
+      - run: pip install -e .
+
+      - run: python scripts/build_prebuilt_firmware.py
+
+      - name: Commit any new firmware
+        run: |
+          git add -A olfactometer/firmware/prebuilt
+          if git diff --cached --quiet; then
+            echo "Prebuilt firmware already current"
+            exit 0
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m "firmware/prebuilt: build for $(git rev-parse --short HEAD)"
+          for i in 1 2 3; do
+            git push && exit 0
+            git pull --rebase
+          done
+          exit 1

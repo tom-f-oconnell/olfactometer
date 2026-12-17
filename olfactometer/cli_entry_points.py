@@ -9,12 +9,11 @@ import warnings
 
 import pyperclip
 
-from olfactometer import (main, olf, config_io, util, line_pressure, match_orifices,
-    _DEBUG
+from olfactometer import (main, olf, config_io, util, upload, line_pressure,
+    match_orifices, _DEBUG
 )
 from olfactometer.generators import common
 from olfactometer.upload import main as upload_main
-from olfactometer.upload import version_str as _version_str
 
 
 def main_cli(config_path=None):
@@ -616,12 +615,23 @@ def upload_cli():
         ' rather than symlinked.'
     )
 
+    parser.add_argument('-c', '--compile', action='store_true',
+        help='compile with arduino-cli, even if there is prebuilt firmware for the '
+        'current sources (also implied by any of the options above)'
+    )
     parser.add_argument('-v', '--verbose', action='store_true',
         help='make arduino-cli compilation verbose'
     )
 
     kwargs = util.parse_args(parser)
     kwargs['use_symlinks'] = not kwargs.pop('no_symlink', False)
+
+    if not (kwargs.pop('compile') or kwargs['dry_run'] or kwargs['show_properties'] or
+        kwargs['build_root'] or kwargs['arduino_debug_prints']):
+
+        port, fqbn = upload.get_port_and_fqbn(port=kwargs['port'], fqbn=kwargs['fqbn'])
+        upload.upload_firmware(port, fqbn, verbose=kwargs['verbose'])
+        return
 
     upload_main(**kwargs)
 
@@ -669,5 +679,12 @@ def show_pins2odors_cli():
 
 
 def version_str():
-    print(_version_str())
+    """Prints the firmware version for the current sources (for a board, default Mega).
+    """
+    parser = argparse.ArgumentParser()
+    parser.add_argument('-f', '--fqbn', default=upload.PREBUILT_FQBNS[0],
+        help='board, as for arduino-cli -b/--fqbn (default: %(default)s)'
+    )
+    args = parser.parse_args()
+    print(upload.firmware_version(args.fqbn))
 

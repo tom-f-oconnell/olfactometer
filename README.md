@@ -105,7 +105,6 @@ manifold instead of the pressures from flow controllers. It must output 0.5-4.5V
    # PSI at full scale (default: 15)
    #pressure_sensor_max_psi: 15
    ```
-3. Upload the new firmware, by adding `-u` to the next command you run.
 
 To save pressure every ms (e.g. to see changes right as valves open), run `olf` with
 `--pressure-trace`. This saves a CSV to the current directory (~1.5MB per minute), and
@@ -237,7 +236,8 @@ for you for some reason. You must verify that things are working as you intend.
 
 #### Dependencies
 - `python3.8+`
-- `arduino-cli>=0.32.2`
+- `arduino-cli>=0.32.2`, only to change the firmware, or to use a board other than an
+  Arduino Mega (or the driver board). Otherwise, `olf` uploads firmware built by CI.
 - A recent version of `pip` (`20.2.2` definitely works, `9.0.1` does not)
 
 #### Installation
@@ -274,7 +274,9 @@ pip install .
 
 2. Follow the installation steps above, except `pip install .`
 
-3. Download `arduino-cli` ZIP file [here](https://arduino.github.io/arduino-cli/latest/installation/),
+3. (Steps 3-6 are only needed to change the firmware, or to use a board other than an
+   Arduino Mega / the driver board.)
+   Download `arduino-cli` ZIP file [here](https://arduino.github.io/arduino-cli/latest/installation/),
    by following the `Windows 64 bit` link.
 
 4. Extract and copy to `C:\Program Files\arduino-cli`, so that directly inside
@@ -342,10 +344,14 @@ pip install .
 
 
 #### Running
-The `-u` flag is only needed on the first run, or after changing the firmware.
 ```
-olf -u <config-file>
+olf <config-file>
 ```
+
+Before the Enter prompt, `olf` checks the firmware version the board prints when
+connected, and uploads the firmware first if it is not the current one (or the board
+does not answer). Pass `-u` to upload it regardless, or `-a` to skip the check (e.g. to
+test firmware uploaded some other way).
 
 The Arduino (or the [mixing-olfactometer](https://github.com/ejhonglab/mixing-olfactometer)
 driver board) is found by itself, if it is the only one connected. Otherwise, pick one
@@ -362,6 +368,21 @@ arduino-cli board list
 ```
 ...and note the value for the `Port` column in the row where `Board Name` is correct.
 You can do the same via the Arduino GUI if you have it installed.
+
+
+#### Firmware
+
+Firmware is identified by a hash of its sources (`olf-version-str`), which it prints on
+reset. On each push to `master` that changes them, CI
+([.github/workflows/firmware.yml](.github/workflows/firmware.yml)) builds it with
+`arduino-cli`, and commits the `.hex` to `olfactometer/firmware/prebuilt/`, which `olf`
+uploads itself (STK500v2, as `avrdude` would). Until then (or with local changes),
+`olf` compiles it with `arduino-cli`, if installed. `olf-upload` uploads without running
+anything (`-c` to compile instead of using prebuilt firmware).
+
+The sketch can still be compiled and uploaded with `arduino-cli` or the Arduino IDE
+(`olf-upload -d -b <dir>` writes a sketch and libraries to `<dir>`). That firmware
+prints another version, so `olf` replaces it, unless run with `-a`.
 
 
 #### Testing valves

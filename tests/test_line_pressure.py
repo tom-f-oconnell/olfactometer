@@ -52,6 +52,9 @@ class FakeArduino:
     def __exit__(self, *args):
         pass
 
+    def close(self):
+        pass
+
     def reset_input_buffer(self):
         pass
 
@@ -82,7 +85,7 @@ class FakeArduino:
     def readline(self):
         if not self.sent_version:
             self.sent_version = True
-            return f'{olf.upload.version_str()}\n'.encode()
+            return f'{olf.upload.firmware_version("x")}\n'.encode()
 
         time.sleep(0.02)
         if self._trial()[0] >= len(self.pin_sequence.pin_groups):

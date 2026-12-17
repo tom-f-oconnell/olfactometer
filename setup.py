@@ -23,14 +23,6 @@ setup(
         # was testing with 5.4.1 on Ubuntu 20.04.
         'PyYAML>=5.1',
 
-        # TODO does it require git installed in advance? if so, specify in
-        # windows part of README and include in Dockerfile
-        # TODO maybe delete this if i can't resolve the olf-version-str issue
-        # (possible that git version will never really be useable as i'm
-        # deploying it now, or at least with some of the ways i'd like to
-        # support)
-        'gitpython',
-
         # See note in package_data section below about trying to install
         # generator that comes with the nanopb submodule we have.
         # TL;DR using this package for simplicity.
@@ -77,9 +69,7 @@ setup(
 
             'olf-time=olfactometer:print_config_time_cli',
             'olf-pins2odors=olfactometer:show_pins2odors_cli',
-            # See TODO in upload.version_str definition. until it's addressed,
-            # that function won't be able to provide any meaningful output
-            #'olf-version-str=olfactometer:version_str',
+            'olf-version-str=olfactometer:version_str',
         ],
     },
     # TODO will including stuff above package dir prevent some things from
@@ -100,6 +90,8 @@ setup(
             'olf.proto',
             'olf.options',
             'firmware/olfactometer/*',
+            # Built by CI (.github/workflows/firmware.yml)
+            'firmware/prebuilt/*.hex',
 
             # TODO could also try to install the nanopb generator from the
             # submodule version we have, but i'm leaning towards just using the
