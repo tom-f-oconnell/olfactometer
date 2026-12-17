@@ -89,6 +89,37 @@ jobs:
           [ -f "$iscc" ] || choco install innosetup -y --no-progress
           "$iscc" -DAppVersion="$VERSION" packaging/windows/olfactometer.iss
 
+      # Installs silently (as updates from within the app do, which then reopen it),
+      # and saves a screenshot of the app it opened.
+      - name: Test the installer
+        if: steps.firmware.outputs.current == 'true' && runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Start-Process dist\Olfactometer-Setup.exe -ArgumentList '/SILENT' -Wait
+          $app = "$env:LOCALAPPDATA\Programs\Olfactometer\Olfactometer.exe"
+          if (-not (Test-Path $app)) { throw "not installed at $app" }
+          if (-not (Test-Path "$env:USERPROFILE\Desktop\Olfactometer.lnk") -and
+              -not (Test-Path "$([Environment]::GetFolderPath('Desktop'))\Olfactometer.lnk")) {
+            throw 'no desktop icon'
+          }
+          Start-Sleep 15
+          if (-not (Get-Process Olfactometer -ErrorAction SilentlyContinue)) {
+            throw 'app not running after install'
+          }
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+          [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+          $bmp.Save("$PWD\dist\screenshot-windows.png")
+          Stop-Process -Name Olfactometer
+
+      - uses: actions/upload-artifact@v4
+        if: always() && runner.os == 'Windows'
+        with:
+          name: screenshot-windows
+          path: dist/screenshot-windows.png
+          if-no-files-found: ignore
+
       - name: Linux archive
         if: steps.firmware.outputs.current == 'true' && runner.os == 'Linux'
         run: |
