@@ -1,5 +1,5 @@
 """
-Takes YAML input describing a panels of odors and returns config to present
+Takes YAML input describing a panel of odors and returns config to present
 them, either in the order in the YAML or randomly. Odors are assigned to random
 valves from the set of available valves (identified by the pin number driving
 them).
@@ -139,7 +139,8 @@ def make_config_dict(generator_config_yaml_dict):
 
       - 'consecutive_repeats' (optional, defaults to True)
         - If True, each odor is presented `n_repeats` times in a row. If False, as
-          `n_repeats` blocks, each with every odor once.
+          `n_repeats` blocks, each with every odor once (in the listed order, if
+          'randomize_presentation_order' is False).
 
       - 'independent_block_shuffles' (optional, defaults to True)
         - Only used if 'consecutive_repeats' is False. If True, each block is in a
@@ -394,15 +395,15 @@ def make_config_dict(generator_config_yaml_dict):
 
         trial_pins = [p for p in trial_pins_norepeats for _ in range(n_repeats)]
     else:
-        # TODO why do i need block_shuffle_key if i can just set `consecutive_repeat:
-        # False` for `randomize_presentation_order: True`? could prob simplify
-        # (i think it was to control whether or not each block has a different order.
-        # doc better + verify behavior. may not be supporting both True/False as
-        # intended)
         independent_block_shuffles = data.get(block_shuffle_key, True)
 
         trial_pins = []
-        if independent_block_shuffles:
+        if not randomize_presentation_order:
+            # each block in the order odors are listed
+            for _ in range(n_repeats):
+                trial_pins.extend(trial_pins_norepeats)
+
+        elif independent_block_shuffles:
             for _ in range(n_repeats):
                 curr_block_shuffle = random.sample(trial_pins_norepeats,
                     k=len(trial_pins_norepeats)

@@ -66,6 +66,8 @@ setup(
 
             'olf-time=olfactometer:print_config_time_cli',
             'olf-pins2odors=olfactometer:show_pins2odors_cli',
+            'olf-hardware=olfactometer:list_hardware_cli',
+            'olf-generators=olfactometer:list_generators_cli',
             'olf-version-str=olfactometer:version_str',
         ],
     },

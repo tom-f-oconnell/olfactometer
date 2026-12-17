@@ -114,7 +114,6 @@ PinSequence pin_seq = PinSequence_init_zero;
 
 bool follow_hardware_timing = false;
 
-// TODO TODO also allow configuration at runtime... (as all pins should be...)
 // This seems to be one of the availble interrupt pins on the Mega
 const uint8_t external_timing_pin = 20;
 
@@ -133,9 +132,6 @@ uint8_t recording_indicator_pin = 0;
 // Analog input. Only read, so not among the reserved (digital) pins below.
 uint8_t pressure_pin = 0;
 
-
-// TODO TODO also add an optional pin to signal the pin thats getting switched
-// (as before)
 
 uint8_t reserved_pins[] = {0, 1};
 
@@ -383,9 +379,6 @@ void run_sequence() {
             while (micros() - pulse_start_us < pulse_us) {
                 digital_write_pin_group_balance_and_timing(&group, HIGH);
                 busy_wait_us(pulse_train_on_us);
-                // TODO modify so that if pulse_us would finish be the time we would
-                // switch high again, this is skipped (so that the total trial length is
-                // what you'd expect more often)
                 digital_write_pin_group_balance_and_timing(&group, LOW);
                 busy_wait_us(pulse_train_off_us);
             }
@@ -427,12 +420,6 @@ void setup() {
     // https://www.codeproject.com/articles/1012319/arduino-software-reset
     wdt_disable();
 
-    // TODO find some way to write all digital pins this has access to low
-    // (on the particular hardware uploaded to)
-    // hack to fix issue of recording starting immediately (b/c thorsync reads
-    // recording_indicator_pin as ~1-2v, and that triggers it). these should be
-    // recording_indicator_pin and timing_output_pin, with the settings i'm
-    // currently using.
     // Hack: drives some pins used as recording_indicator_pin / timing_output_pin on our rigs
     // (e.g. 33 upstairs) LOW before Settings arrive, since floating inputs (~1-2V) can
     // trigger ThorSync recording. Only remove after testing on those rigs. NOTE: this also
@@ -600,10 +587,9 @@ void loop() {
         last_isr_count = isr_count;
     }
     if (pin_seq_idx == pin_seq.pin_groups_count) {
-        // TODO TODO TODO make this delay configurable with a parameter
-        // (right now, this is mainly to deal w/ the timing output pin going
-        // high (seemingly) after the reset. none of valve pins going high.
-        // arduino mega.
+        // Mainly to deal w/ the timing output pin (seemingly) going high after the
+        // reset (none of the valve pins do), on an Arduino Mega. Only in the
+        // follow_hardware_timing case.
         delay(18000);
         finish();
     }

@@ -1,6 +1,5 @@
 import os
 
-IN_DOCKER =  os.environ.get('OLFACTOMETER_IN_DOCKER') == '1'
 _DEBUG = os.environ.get('OLFACTOMETER_DEBUG') == '1'
 
 # This will be under site-packages if pip installed (in default, non-editable
@@ -13,11 +12,7 @@ assert os.path.exists(THIS_PACKAGE_DIR), \
 
 from .protobuf_outputs import generate_protobuf_outputs
 
-# The build process handles this in the Docker case. If the code would changes
-# (which can only happen through a build) it would trigger protoc compilation as
-# part of the build.
-if not IN_DOCKER:
-    generate_protobuf_outputs()
+generate_protobuf_outputs()
 
 # Because we don't want to expose these under `olfactometer` package.
 del os, generate_protobuf_outputs

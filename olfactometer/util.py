@@ -12,7 +12,7 @@ from typing import Dict, Any, Optional
 import platformdirs
 import pyperclip
 
-from olfactometer import IN_DOCKER, THIS_PACKAGE_DIR, _DEBUG
+from olfactometer import THIS_PACKAGE_DIR, _DEBUG
 from olfactometer.config_io import DEFAULT_HARDWARE_ENVVAR, HARDWARE_DIR_ENVVAR
 
 
@@ -215,14 +215,24 @@ def print_pins2odors(config_dict, header=True, **format_odor_kwargs) -> bool:
     if pins2odors is None:
         return False
 
-    # TODO TODO also print balances here (at least optionally) (both in
-    # single / multiple manifold cases). maybe visually separated somewhat.
-    # (need to parse config_dict again for that?)
     if header:
         print('Pins to connect odors to:')
 
     for p, o in pins2odors.items():
         print(f' {p}: {format_odor(o, **format_odor_kwargs)}')
+
+    # The single manifold balance is in settings. Other balances are switched as part of
+    # each trial's pins, so are any pins there that aren't odors.
+    balance_pins = set()
+    balance_pin = config_dict.get('settings', {}).get('balance_pin', 0)
+    if balance_pin:
+        balance_pins.add(balance_pin)
+
+    for group in config_dict.get('pin_sequence', {}).get('pin_groups', []):
+        balance_pins.update(p for p in group.get('pins', []) if p not in pins2odors)
+
+    if balance_pins:
+        print(f" (balance valve pins: {', '.join(str(p) for p in sorted(balance_pins))})")
 
     return True
 
@@ -258,9 +268,6 @@ def get_last_attempted():
 
     Raises IOError if no record of past attempted config files.
     """
-    if IN_DOCKER:
-        raise RuntimeError('can not get last attempted config file in Docker')
-
     last_attempted_cache_fname = get_last_attempted_cache_fname()
 
     if not last_attempted_cache_fname.exists():
@@ -283,12 +290,6 @@ def write_last_attempted_config_file(config_fname) -> None:
     Writes relative and absolute paths to config_fname on separate lines of file
     returned by get_last_attempted_cache_fname()
     """
-    if IN_DOCKER:
-        warnings.warn('could not write last attempted config filename because in '
-            'Docker'
-        )
-        return
-
     last_attempted_cache_fname = get_last_attempted_cache_fname(mkdir=True)
 
     cache_contents = f'{config_fname}\n{Path(config_fname).resolve()}'

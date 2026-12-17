@@ -5,6 +5,9 @@ Every function in this file should be a CLI entrypoint (referenced in setup.py)
 """
 
 import argparse
+import inspect
+import os
+from os.path import split
 import warnings
 
 from olfactometer import (main, olf, config_io, util, upload, line_pressure,
@@ -310,7 +313,6 @@ def one_valve_cli():
     main(generated_config_dict, _skip_config_preprocess_check=True, **kwargs)
 
 
-# TODO try to refactor this + valve_test_cli + one_valve_cli to share a bit more code
 def flush_cli():
     parser = util.argparse_run_args(config_path=False, wait_option=False)
 
@@ -662,6 +664,61 @@ def show_pins2odors_cli():
             )
 
         util.print_pins2odors(config_dict)
+
+
+def list_hardware_cli():
+    """Prints the hardware configs that can be referred to by prefix, and related
+    environment variables.
+    """
+    parser = argparse.ArgumentParser(description=list_hardware_cli.__doc__)
+    parser.add_argument('-v', '--verbose', action='store_true', help='also print the '
+        'contents of each config'
+    )
+    args = parser.parse_args()
+
+    default = os.environ.get(config_io.DEFAULT_HARDWARE_ENVVAR)
+    for var in (config_io.HARDWARE_DIR_ENVVAR, config_io.DEFAULT_HARDWARE_ENVVAR,
+        config_io.GENERATED_DIR_ENVVAR):
+
+        print(f'{var}={os.environ.get(var, "")}')
+
+    configs = config_io.list_hardware_configs()
+    if not configs:
+        return
+
+    print(f'\nHardware configs (pass prefix to -r/--hardware, or set '
+        f'{config_io.DEFAULT_HARDWARE_ENVVAR}):'
+    )
+    for prefix, path in configs.items():
+        is_default = default is not None and default in (prefix, split(path)[1], path)
+        print(f' {prefix}{" (default)" if is_default else ""}')
+        if args.verbose:
+            with open(path, 'r') as f:
+                print(''.join(f'    {line}' for line in f))
+
+
+def list_generators_cli():
+    """Lists generators (for 'generator: <name>' in configs), or documents one.
+    """
+    parser = argparse.ArgumentParser(description=list_generators_cli.__doc__)
+    parser.add_argument('name', nargs='?', help='generator to print documentation of')
+    args = parser.parse_args()
+
+    modules = olf._generator_modules()
+    if args.name is None:
+        for name, module in modules.items():
+            summary = (module.__doc__ or '').strip().split('\n\n')[0]
+            print(f'{name}:\n  ' + summary.replace('\n', '\n  ') + '\n')
+        print('(pass a name for more documentation)')
+        return
+
+    if args.name not in modules:
+        raise SystemExit(f'no generator {args.name!r}. available: {sorted(modules)}')
+
+    module = modules[args.name]
+    for doc in (module.__doc__, module.make_config_dict.__doc__):
+        if doc:
+            print(inspect.cleandoc(doc) + '\n')
 
 
 def version_str():

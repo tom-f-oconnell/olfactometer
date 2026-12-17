@@ -1,12 +1,11 @@
 """
-Takes YAML input describing a panels of odors and returns config to present
-them, either in the order in the YAML or randomly. Odors are assigned to random
-valves from the set of available valves (identified by the pin number driving
-them).
+Takes YAML input describing pairs of odors and returns configs (one per pair) to
+present each pair at every combination of concentrations (each odor also with
+solvent in place of the other), from lowest to highest. Odors are assigned to random
+valves from the set of available valves (identified by the pin number driving them).
 
-As with the basic.py generator, still only planning on supporting the case where
-the number of odors in the panel can fit into the number of valves available in
-the particular hardware.
+All vials of each pair must fit into the number of valves available in the particular
+hardware.
 
 Example input (the part between the ```'s, saved to a YAML file, whose filename
 is passed as input to `make_config_dict` below):
@@ -39,20 +38,11 @@ pulse_s: 1
 post_pulse_s: 11
 ```
 """
-# TODO probably move this whole generator to my tom_olfactometer_configs at
-# some point... it's pretty niche. unless it has enough use just as an
-# example...
-
 import random
 from copy import deepcopy
 import warnings
 
 from olfactometer.generators import common
-
-
-# TODO left pad ints up to max num digits used (for case where multple YAMLs are
-# written, and each has a number in their name), so printing out sorted by name
-# lists them in order
 
 
 def make_config_dict(generator_config_yaml_dict):
@@ -400,7 +390,6 @@ def make_config_dict(generator_config_yaml_dict):
             p1 = vials2pins[o1]
             p2 = vials2pins[o2]
 
-
             # Converting to a set first because if p1 == p2 (should only be
             # relevant in the (0,0) case when all odors are on the same
             # manifold, and thus there is only one shared solvent vial), we just
@@ -408,11 +397,10 @@ def make_config_dict(generator_config_yaml_dict):
             # it.
             pins = sorted({p1, p2})
             if not single_manifold:
-                # TODO TODO TODO actually, do i need two solvent vials in the
-                # two manifold case? maybe then i really don't need ANY solvent
-                # vials (since i can exactly halve the flow by only opening a
-                # valve in one of the two manifolds) (maybe i want to keep the
-                # noise level, etc the same too though?)
+                # Each manifold has its own solvent vial, so one valve opens on
+                # each manifold every trial, keeping flow paths and valve noise the
+                # same across trials (rather than opening a valve on just one
+                # manifold for solvent).
 
                 assert len(pins) == 2, ('there should be distinct solvent '
                     'vials in the two manifold case'

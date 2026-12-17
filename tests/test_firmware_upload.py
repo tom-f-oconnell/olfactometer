@@ -305,3 +305,20 @@ def test_upload_firmware_uses_prebuilt(monkeypatch, tmp_path):
     monkeypatch.setattr(upload, 'main', lambda **_: pytest.fail('compiled'))
     upload.upload_firmware('x', 'arduino:avr:mega')
     assert calls == [hex_path]
+
+
+def test_reset_on_error(monkeypatch):
+    from olfactometer import olf, stk500v2
+
+    resets = []
+    monkeypatch.setattr(stk500v2, 'reset', resets.append)
+    ser = object()
+    with pytest.raises(KeyboardInterrupt):
+        with olf._reset_on_error(ser):
+            raise KeyboardInterrupt
+
+    assert resets == [ser]
+
+    with olf._reset_on_error(ser):
+        pass
+    assert resets == [ser]

@@ -1,0 +1,28 @@
+# Runs the tests on Linux and Windows (as on the acquisition computers). No hardware or
+# arduino-cli is needed.
+name: Tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - run: pip install -e . -r test_requirements.txt
+
+      - run: python -m pytest -q tests

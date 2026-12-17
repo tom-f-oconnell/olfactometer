@@ -40,3 +40,24 @@ def test_load(tmp_path):
         'fh_underscore.json', 'fh_underscore.yaml')
     ]
     assert all(x == data for x in loaded)
+
+
+def test_write_timestamped_config(tmp_path, monkeypatch):
+    from olfactometer import config_io
+
+    out_dir = tmp_path / 'generated'
+    monkeypatch.setenv(config_io.GENERATED_DIR_ENVVAR, str(out_dir))
+    input_yaml = tmp_path / 'input.yaml'
+    input_yaml.write_text('generator: basic\n')
+
+    configs = [{'pins2odors': {3: {'name': 'a'}}} for _ in range(11)]
+    written = config_io.write_timestamped_config(configs, verbose=False,
+        input_files=[str(input_yaml)]
+    )
+    names = sorted(p.name for p in (tmp_path / written).iterdir())
+    assert names[0].endswith('_stimuli_00.yaml')
+    assert names[-1].endswith('_stimuli_10.yaml')
+
+    copies = [p for p in out_dir.iterdir() if p.is_file()]
+    assert len(copies) == 1 and copies[0].name.endswith('_generator_input.yaml')
+    assert copies[0].read_text() == 'generator: basic\n'

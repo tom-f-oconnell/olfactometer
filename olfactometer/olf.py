@@ -4,6 +4,7 @@ config handling and communication with the firmware.
 """
 
 import binascii
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 import glob
 import importlib
@@ -20,16 +21,13 @@ import serial
 import yaml
 from readchar import readkey, key
 
-from olfactometer import config_io, util, upload, validation, flow, pressure, delay
+from olfactometer import (config_io, util, upload, validation, flow, pressure, delay,
+    stk500v2
+)
 from olfactometer import generators
 from olfactometer.generators import common
-from olfactometer import IN_DOCKER, _DEBUG
+from olfactometer import _DEBUG
 
-
-# TODO TODO (a bit hacky, but...) maybe i could atexit make a new connection to the same
-# port to reset the Arduino? assuming it does reset on serial connection initiation, and
-# there isn't some other call i could be making to signal to the arduino similarly, in a
-# way that wouldn't require making a connection with no intention of using it
 
 
 ConfigDict = config_io.ConfigDict
@@ -207,23 +205,6 @@ def preprocess_config_if_needed(config: Union[str, ConfigDict], hardware_config=
     `cassette_set` is the set of cassettes in use, for the odor delay estimate (see
     `delay.add_odor_delay`), on rigs whose hardware config has delays by set.
     """
-    # We need to save the generated YAML in this case, because otherwise we
-    # would lose metadata crucial for analyzing corresponding data, and I
-    # haven't yet figured out a way to do it in Docker (options seem to
-    # exist, but I'd need to provide instructions, test it, etc). So for
-    # now, I'm just not supporting this case. Could manually run generators
-    # in advance (maybe provide instructions for that? or **maybe** have
-    # that be the norm?)
-    if IN_DOCKER:
-
-        # We can't read it to check, because that would read to end of stdin,
-        # which is the input in that case. Would need to do some other trick,
-        # which would probably require some light refactoring.
-        warnings.warn('not checking for need to pre-process config, because not'
-            ' currently supported from Dockerized deployment'
-        )
-        return config
-
     # It should be a path to a .json/.yaml config file in this case.
     if type(config) is str:
         # Not making an error here just to avoid duplicating validation in input
@@ -294,7 +275,9 @@ def preprocess_config_if_needed(config: Union[str, ConfigDict], hardware_config=
 
     generator = generator_yaml_dict['generator']
 
+    generator_path = None
     if generator.endswith('.py'):
+        generator_path = generator
         spec = importlib.util.spec_from_file_location('generator', generator)
         generator = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(generator)
@@ -348,15 +331,6 @@ def preprocess_config_if_needed(config: Union[str, ConfigDict], hardware_config=
                 'where generator produces a sequence of configuration files'
             )
 
-    # TODO TODO allow configuration of path these are saved at? at CLI, in yaml, env
-    # var, or where? default to `generated_stimulus_configs` or something, if not just
-    # zipping with other stuff, then maybe call it something else?
-
-    # TODO probably want to save generator_yaml_dict (and generator too, if user
-    # defined...)? maybe as part of a zip file? or copy alongside w/ diff suffix or
-    # something?
-    # (though aren't keys from that in generated yaml anyway? or no?)
-
     # So analysis can group configs randomized from the same input (assuming that file
     # has not since changed).
     if type(config) is str:
@@ -365,8 +339,32 @@ def preprocess_config_if_needed(config: Union[str, ConfigDict], hardware_config=
 
             d['generated_from'] = abspath(config)
 
-    written_yaml_fname_or_dir = config_io.write_timestamped_config(generated_config)
+    input_files = []
+    if type(config) is str:
+        input_files.append(config)
+    if generator_path is not None:
+        input_files.append(generator_path)
+
+    written_yaml_fname_or_dir = config_io.write_timestamped_config(generated_config,
+        input_files=input_files
+    )
     return written_yaml_fname_or_dir
+
+
+@contextmanager
+def _reset_on_error(ser):
+    """Resets the board if the block raises (including on Ctrl-C), so it stops the
+    sequence (with valves closed) rather than continuing without us.
+    """
+    try:
+        yield
+    except BaseException:
+        try:
+            stk500v2.reset(ser)
+            print('Reset board (sequence stopped)')
+        except Exception as err:
+            warnings.warn(f'could not reset board: {err}')
+        raise
 
 
 def _read_version(ser, timeout_s):
@@ -639,7 +637,7 @@ def run(config, port=None, fqbn=None, do_upload=False, timeout_s=2.0,
         if pressure_monitor is not None:
             pressure_monitor.add_sensor_reading(reading)
 
-    with ser:
+    with ser, _reset_on_error(ser):
         write_message(ser, settings, ignore_ack=ignore_ack, verbose=verbose)
 
         write_message(ser, pin_sequence, ignore_ack=ignore_ack, verbose=verbose)
@@ -708,12 +706,6 @@ def run(config, port=None, fqbn=None, do_upload=False, timeout_s=2.0,
                                 show_abbrevs=False
                             ) + pins_str
                         )
-                        # TODO maybe try to suffix w/ coarse tqdm progress
-                        # within each trial, to get an indication of when next
-                        # one is up.
-                        # https://stackoverflow.com/questions/62048408
-                        # maybe even visually change / mark odor region/onset
-                        # on progress bar?
 
                     # for the most part, this seemed to get printed some
                     # *roughly* 0.1-0.5s after the old print passed through from
@@ -815,7 +807,8 @@ def run(config, port=None, fqbn=None, do_upload=False, timeout_s=2.0,
             max_duration_diff_s = 0.5
             duration_diff_s = duration_s - expected_duration_s
             if abs(duration_diff_s) > max_duration_diff_s:
-                # TODO maybe log regardless of _DEBUG?
+                # Only if debugging, as it can be expected with pressure tracing or flow
+                # controller communication.
                 if _DEBUG:
                     warnings.warn('experiment duration differed from expectation by'
                         f'{duration_diff_s:.3f} (or communication with something '
@@ -855,12 +848,6 @@ def config_iter(config, hardware_config=None, cassette_set=None,
     cassette_set (int|None): set of cassettes in use. Used for the odor delay estimate
         of generated configs, and checked against the set any config was generated for.
     """
-    if IN_DOCKER and config is not None:
-        raise ValueError('passing file or directory paths to docker currently not '
-            'supported. '
-            'instead, redirect stdin from that file. see README for examples.'
-        )
-
     if config is None:
         warnings.warn('setting _skip_config_preprocess_check=True as '
             'preprocess_config_if_needed currently does not support '

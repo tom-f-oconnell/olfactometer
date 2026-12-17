@@ -186,11 +186,6 @@ def add_pinlist(pinlist_at_each_trial, generated_config_dict) -> None:
     }
 
 
-# TODO maybe generalize how valve groups are implemented to just putting
-# available_valve_pins / balance_pin under a YAML / JSON iterable, with perhaps
-# an optional `name` key to give something to print when telling the user what
-# to connect to what (include in functions shared by all generators though,
-# probably)
 def get_available_pins(data: ConfigDict,
     generated_config_dict: Optional[ConfigDict] = None
     ) -> Tuple[List[int], Dict[int, int], bool]:

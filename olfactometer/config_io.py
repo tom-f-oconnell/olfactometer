@@ -6,6 +6,7 @@ import glob
 from datetime import datetime
 import json
 import os
+import shutil
 from os.path import split, join, isdir, isfile, splitext, exists
 import sys
 import tempfile
@@ -18,7 +19,7 @@ ConfigDict = Dict[str, Any]
 from google.protobuf import json_format
 import yaml
 
-from olfactometer import util, IN_DOCKER
+from olfactometer import util
 from olfactometer.generators.common import validate_hardware_dict
 
 # NOTE: this import must come after `protobuf_outputs.generate_protobuf_outputs` call,
@@ -31,7 +32,22 @@ from olfactometer import olf_pb2
 
 
 HARDWARE_DIR_ENVVAR = 'OLFACTOMETER_HARDWARE_DIR'
+GENERATED_DIR_ENVVAR = 'OLFACTOMETER_GENERATED_DIR'
 DEFAULT_HARDWARE_ENVVAR = 'OLFACTOMETER_DEFAULT_HARDWARE'
+
+def list_hardware_configs():
+    """Returns dict of prefix -> path, for files directly under `HARDWARE_DIR_ENVVAR`.
+
+    Empty if that is not set.
+    """
+    hardware_config_dir = os.environ.get(HARDWARE_DIR_ENVVAR)
+    if hardware_config_dir is None:
+        return dict()
+
+    return {splitext(split(f)[1])[0]: f
+        for f in sorted(glob.glob(join(hardware_config_dir, '*'))) if isfile(f)
+    }
+
 
 def load_hardware_config(hardware_config=None):
     """Returns dict loaded from YAML hardware config.
@@ -43,11 +59,6 @@ def load_hardware_config(hardware_config=None):
 
     Raises `IOError` if some required file / directory is not found.
     """
-    # TODO add command line arg to list hardware and exit or separate script to
-    # do so (maybe also printing out env var values (if set) and data in each of
-    # the hardware config files) (maybe [also] list all this stuff if hardware
-    # specified is invalid?)
-
     hardware_config_dir = os.environ.get(HARDWARE_DIR_ENVVAR)
 
     if hardware_config_dir is not None:
@@ -171,14 +182,11 @@ def load(config=None):
     contents of the `AllRequiredData` object.
     """
     if config is None:
-        # Assuming we are reading from `sys.stdin` in this case, as I have not
-        # yet settled on other mechanisms for getting files into Docker.
         print('Reading config from stdin')
         stdin_str = sys.stdin.read()
 
-        if len(stdin_str) == 0:
-            assert IN_DOCKER
-            raise IOError('you must use the -i flag with docker run')
+        if len(stdin_str.strip()) == 0:
+            raise IOError('no config passed on stdin')
 
         if stdin_str.lstrip()[0] == '{':
             suffix = '.json'
@@ -259,13 +267,33 @@ def write_yaml(generated_config: ConfigDict,
 
 def write_timestamped_config(
     generated_config: Union[ConfigDict, Sequence[ConfigDict]],
-    verbose: bool = True) -> str:
-    """Writes config to YAML file(s) under working directory, named with current time.
+    verbose: bool = True, input_files: Sequence[str] = ()) -> str:
+    """Writes config to YAML file(s) named with current time.
+
+    Written under `GENERATED_DIR_ENVVAR` if set, otherwise the working directory.
+
+    Args:
+        input_files: copied alongside, as `<timestamp>_generator_input<ext>` (e.g. the
+            generator's input YAML, and the generator itself if it is a .py file not in
+            this package), to be able to see what a config was generated from.
 
     Returns name of file / directory where config YAML was written.
     """
+    output_dir = os.environ.get(GENERATED_DIR_ENVVAR, '')
+    if output_dir:
+        os.makedirs(output_dir, exist_ok=True)
+
+    timestamp_str = datetime.now().strftime('%Y%m%d_%H%M%S')
+
+    for input_file in input_files:
+        ext = splitext(input_file)[1]
+        copy_path = join(output_dir, f'{timestamp_str}_generator_input{ext}')
+        if exists(copy_path):
+            copy_path = join(output_dir, f'{timestamp_str}_generator{ext}')
+        shutil.copyfile(input_file, copy_path)
+
     if type(generated_config) is dict:
-        generated_yaml_fname = datetime.now().strftime('%Y%m%d_%H%M%S_stimuli.yaml')
+        generated_yaml_fname = join(output_dir, f'{timestamp_str}_stimuli.yaml')
         if verbose:
             print(f'Writing generated YAML to {generated_yaml_fname}')
 
@@ -277,20 +305,19 @@ def write_timestamped_config(
         return generated_yaml_fname
 
     else:
-        # TODO squeeze list to single element if only one file would be in dir?
-
-        timestamp_str = datetime.now().strftime('%Y%m%d_%H%M%S')
-        generated_config_dir = timestamp_str + '_stimuli'
+        generated_config_dir = join(output_dir, timestamp_str + '_stimuli')
         if verbose:
-            print(f'Writing generated YAML under ./{generated_config_dir}/')
+            print(f'Writing generated YAML under {join(generated_config_dir, "")}')
 
         assert not exists(generated_config_dir)
         os.mkdir(generated_config_dir)
 
+        # Zero-padded, so sorting by name keeps them in order.
+        n_digits = len(str(len(generated_config) - 1))
         for i, yaml_dict in enumerate(generated_config):
             assert type(yaml_dict) is dict
             generated_yaml_fname = join(
-                generated_config_dir, f'{timestamp_str}_stimuli_{i}.yaml'
+                generated_config_dir, f'{timestamp_str}_stimuli_{i:0{n_digits}d}.yaml'
             )
             write_yaml(yaml_dict, generated_yaml_fname)
 
