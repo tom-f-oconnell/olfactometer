@@ -10,9 +10,10 @@ from olfactometer import cli_entry_points, status, upload
 
 
 def list_boards_cli():
-    """Prints connected boards (port, fqbn, whether a driver board) as JSON.
+    """Prints JSON with connected boards ('boards': [port, fqbn, whether a driver
+    board]) and all serial ports ('ports', as `upload.serial_ports`).
     """
-    print(json.dumps(upload.list_boards()))
+    print(json.dumps({'boards': upload.list_boards(), 'ports': upload.serial_ports()}))
 
 
 COMMANDS = {

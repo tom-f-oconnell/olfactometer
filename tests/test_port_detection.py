@@ -40,7 +40,7 @@ def windows_ft4232h(first=3, serial='OLF0001'):
 @pytest.fixture
 def fake(monkeypatch):
     def set_hardware(cli_boards=(), comports=(), windows=False):
-        monkeypatch.setattr(upload, 'check_output', lambda *_: cli_json(*cli_boards))
+        monkeypatch.setattr(upload, 'check_output', lambda *a, **k: cli_json(*cli_boards))
         monkeypatch.setattr(upload, 'arduino_cli_available', lambda: True)
         monkeypatch.setattr('serial.tools.list_ports.comports', lambda: list(comports))
         monkeypatch.setattr(util, 'in_windows', lambda: windows)
@@ -171,7 +171,46 @@ def test_without_arduino_cli(fake, monkeypatch):
     )
     fake(comports=[mega, clone] + windows_ft4232h(first=6), windows=True)
     monkeypatch.setattr(upload, 'arduino_cli_available', lambda: False)
-    monkeypatch.setattr(upload, 'check_output', lambda *_: pytest.fail('ran arduino-cli'))
+    monkeypatch.setattr(upload, 'check_output', lambda *a, **k: pytest.fail(
+        'ran arduino-cli'
+    ))
     with pytest.raises(IOError, match='multiple'):
         upload.get_port_and_fqbn()
     assert upload.get_port_and_fqbn(port='COM4') == ('COM4', 'arduino:avr:mega')
+
+
+def test_board_list_formats():
+    mega = {'fqbn': 'arduino:avr:mega', 'name': 'Arduino Mega or Mega 2560'}
+    serial = {'address': 'COM1', 'protocol': 'serial'}
+    # (~0.18)
+    assert upload._parse_board_list([{'address': 'COM1'}, {'address': 'COM7',
+        'boards': [{'FQBN': 'arduino:avr:mega'}]}]) == [('COM7', 'arduino:avr:mega')]
+    # (~0.20 to 0.35)
+    assert upload._parse_board_list([{'port': serial}, {'port': {'address': 'COM7'},
+        'matching_boards': [mega]}]) == [('COM7', 'arduino:avr:mega')]
+    # (>= 1.0)
+    assert upload._parse_board_list({'detected_ports': [{'port': serial},
+        {'port': {'address': 'COM7'}, 'matching_boards': [mega]}]}) == [
+        ('COM7', 'arduino:avr:mega')
+    ]
+
+
+def test_genuine_boards_arduino_cli_missed(fake, monkeypatch):
+    mega = SimpleNamespace(device='COM7', vid=0x2341, pid=0x0042, location=None,
+        serial_number='85036313530351F0B1A1', description='Arduino Mega 2560 (COM7)'
+    )
+    # e.g. an arduino-cli whose output isn't understood
+    fake(comports=[mega], windows=True)
+    monkeypatch.setattr(upload, 'check_output', lambda *a, **k: b'{"unknown": 1}')
+    assert upload.get_port_and_fqbn() == ('COM7', 'arduino:avr:mega')
+
+    monkeypatch.setattr(upload, 'check_output', lambda *a, **k: b'not json')
+    with pytest.warns(UserWarning, match='arduino-cli'):
+        assert upload.get_port_and_fqbn() == ('COM7', 'arduino:avr:mega')
+
+    # (not listed twice, when arduino-cli finds it too)
+    fake(cli_boards=[('COM7', 'arduino:avr:mega')], comports=[mega], windows=True)
+    assert upload.get_port_and_fqbn() == ('COM7', 'arduino:avr:mega')
+    assert upload.serial_ports() == [['COM7', 'Arduino Mega 2560 (COM7)', '2341:0042',
+        '85036313530351F0B1A1'
+    ]]

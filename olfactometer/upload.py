@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 
-from subprocess import Popen, DEVNULL, check_output
+from subprocess import (Popen, DEVNULL, CalledProcessError, TimeoutExpired,
+    check_output
+)
 import os
 from os.path import join, split, splitext, exists, abspath, realpath, relpath
 import glob
@@ -215,41 +217,63 @@ def known_usb_boards():
     ]
 
 
-def arduino_cli_boards():
-    """Returns list of (port, fqbn) for each board arduino-cli recognizes.
-
-    Without arduino-cli, those `known_usb_boards` finds.
+def _parse_board_list(data):
+    """Returns list of (port, fqbn) from `arduino-cli board list --format json` output,
+    in the format of any arduino-cli version (they differ).
     """
-    if not arduino_cli_available():
-        return known_usb_boards()
-
-    board_list_cmd = 'arduino-cli board list --format json'
-    # This will raise error if command fails.
-    boards = json.loads(check_output(board_list_cmd.split()).decode())
+    # (>= 1.0: a dict with the list under 'detected_ports')
+    if isinstance(data, dict):
+        data = data.get('detected_ports', [])
 
     port_fqbns = []
-    for b in boards:
-        try:
-            xs = b['matching_boards']
-            # This changed to above somewhere between versions 0.18.3 and 0.32.2
-            #xs = b['boards']
-        except KeyError:
-            # 'matching_boards' only defined for stuff that is actually real (that has a
-            # FQBN?) it seems. e.g. /dev/ttyS0 on my 20.04 machine doesn't have this.
+    for b in data:
+        # ('matching_boards' since ~0.20, 'boards' before. Missing for ports with no
+        # recognized board, e.g. built-in serial ports)
+        matches = b.get('matching_boards', b.get('boards')) or []
+        if not matches:
             continue
-
-        assert len(xs) == 1
-        x = xs[0]
-
-        # NOTE: I used 'FQBN' before with success and now on one machine the key is
-        # lowercased instead, so just checking both
-        curr_fqbn = x['fqbn'] if 'fqbn' in x else x['FQBN']
-
-        port_fqbns.append((b['port']['address'], curr_fqbn))
-        # This changed to above somewhere between versions 0.18.3 and 0.32.2
-        #curr_port = b['address']
-
+        port = b['port']['address'] if 'port' in b else b['address']
+        x = matches[0]
+        port_fqbns.append((port, x['fqbn'] if 'fqbn' in x else x['FQBN']))
     return port_fqbns
+
+
+def arduino_cli_boards():
+    """Returns list of (port, fqbn) for each board arduino-cli recognizes, plus any
+    other genuine Mega / Uno `known_usb_boards` finds (e.g. without arduino-cli).
+    """
+    usb_boards = known_usb_boards()
+    if not arduino_cli_available():
+        return usb_boards
+
+    try:
+        out = check_output(['arduino-cli', 'board', 'list', '--format', 'json'],
+            timeout=60
+        )
+        port_fqbns = _parse_board_list(json.loads(out.decode()))
+    except (CalledProcessError, TimeoutExpired, OSError, ValueError, KeyError,
+        TypeError) as err:
+
+        warnings.warn(f'could not list boards with arduino-cli ({err!r}). only '
+            'finding genuine Arduino Mega / Uno boards.'
+        )
+        return usb_boards
+
+    for port, fqbn in usb_boards:
+        if not any(_same_port(port, p) for p, _ in port_fqbns):
+            port_fqbns.append((port, fqbn))
+    return port_fqbns
+
+
+def serial_ports():
+    """Returns list of [port, description, 'VID:PID' (or ''), serial number (or '')]
+    for every serial port, e.g. to show when no board is found.
+    """
+    from serial.tools import list_ports
+    return [[p.device, p.description or '', f'{p.vid:04X}:{p.pid:04X}' if p.vid is not
+        None else '', p.serial_number or ''] for p in sorted(list_ports.comports(),
+        key=lambda p: _natural_key(p.device))
+    ]
 
 
 def list_boards():

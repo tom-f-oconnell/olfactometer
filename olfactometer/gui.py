@@ -25,6 +25,26 @@ from olfactometer import THIS_PACKAGE_DIR, config_io, status, updates, util
 TITLE = 'Olfactometer'
 AUTO_BOARD = 'Find automatically'
 DEFAULT_HARDWARE = '(default)'
+
+
+def is_default_hardware(choice):
+    """Returns whether `choice` (in the hardware config menu) means the default."""
+    return not choice.strip() or choice.strip().startswith(DEFAULT_HARDWARE[:-1])
+
+
+def default_hardware_label():
+    """Returns menu text for the default hardware config, saying which it is (from
+    `config_io.DEFAULT_HARDWARE_ENVVAR`), e.g. '(default: rig1)'.
+    """
+    envvar = config_io.DEFAULT_HARDWARE_ENVVAR
+    value = os.environ.get(envvar)
+    if not value:
+        return f'(default: none, as {envvar} is not set)'
+    try:
+        config_io.hardware_config_path()
+    except IOError:
+        return f'(default: {value}, from {envvar}, NOT FOUND)'
+    return f'(default: {value}, from {envvar})'
 SETTINGS_FILE = 'gui_settings.json'
 STOP_GRACE_S = 8.0
 UPDATE_CHECK_INTERVAL_S = 6 * 3600
@@ -168,24 +188,59 @@ class LabeledEntries(ttk.Frame):
 
 
 class Tooltip:
+    """Text shown after the mouse rests on `widget` a moment, until it leaves (or
+    clicks).
+    """
+    DELAY_MS = 600
+    HIDE_AFTER_MS = 8000
+
     def __init__(self, widget, text):
         self.widget = widget
         self.text = text
         self.tip = None
-        widget.bind('<Enter>', self.show)
-        widget.bind('<Leave>', self.hide)
+        self.pending = None
+        widget.bind('<Enter>', self.schedule, add='+')
+        widget.bind('<Leave>', self.hide, add='+')
+        widget.bind('<ButtonPress>', self.hide, add='+')
+        widget.bind('<Unmap>', self.hide, add='+')
 
-    def show(self, _event=None):
-        x = self.widget.winfo_rootx() + 10
-        y = self.widget.winfo_rooty() + self.widget.winfo_height() + 4
+    def schedule(self, _event=None):
+        self.hide()
+        self.pending = self.widget.after(self.DELAY_MS, self.show)
+
+    def show(self):
+        self.pending = None
+        # (only if the mouse is still over the widget. On Windows, <Leave> is not
+        # always delivered, e.g. when the mouse moves quickly to another window)
+        x, y = self.widget.winfo_pointerxy()
+        if self.widget.winfo_containing(x, y) is not self.widget:
+            return
+        tip_x = self.widget.winfo_rootx() + 10
+        tip_y = self.widget.winfo_rooty() + self.widget.winfo_height() + 4
         self.tip = tk.Toplevel(self.widget)
         self.tip.wm_overrideredirect(True)
-        self.tip.wm_geometry(f'+{x}+{y}')
+        self.tip.wm_geometry(f'+{tip_x}+{tip_y}')
         ttk.Label(self.tip, text=self.text, background='#ffffe0', relief='solid',
             borderwidth=1, wraplength=360, padding=4
         ).pack()
+        self.check_pointer()
+
+    def check_pointer(self, elapsed_ms=0):
+        """Hides the tip once the mouse is off the widget, even without <Leave>."""
+        if self.tip is None:
+            return
+        x, y = self.widget.winfo_pointerxy()
+        if (self.widget.winfo_containing(x, y) is not self.widget or
+            elapsed_ms >= self.HIDE_AFTER_MS):
+
+            self.hide()
+            return
+        self.tip.after(200, self.check_pointer, elapsed_ms + 200)
 
     def hide(self, _event=None):
+        if self.pending is not None:
+            self.widget.after_cancel(self.pending)
+            self.pending = None
         if self.tip is not None:
             self.tip.destroy()
             self.tip = None
@@ -336,12 +391,16 @@ class App:
 
         ttk.Label(frame, text='Hardware config:').grid(row=1, column=0, sticky='e')
         self.hardware_var = self.saved_var('hardware', DEFAULT_HARDWARE)
+        if is_default_hardware(self.hardware_var.get()):
+            self.hardware_var.set(default_hardware_label())
         self.hardware_menu = ttk.Combobox(frame, textvariable=self.hardware_var)
         self.hardware_menu.grid(row=1, column=1, sticky='ew', padx=4, pady=2)
         self.hardware_menu.bind('<<ComboboxSelected>>', lambda _: self.hardware_changed())
         Tooltip(self.hardware_menu, 'Pins / flow controllers of this rig. Used by '
-            'configs with a generator, and the valve and line tools. (default) uses '
-            f'{config_io.DEFAULT_HARDWARE_ENVVAR}.'
+            'configs with a generator, and the valve and line tools. The default is '
+            f'set by the environment variable {config_io.DEFAULT_HARDWARE_ENVVAR} (a '
+            f'name from the list, which is the files in '
+            f'{config_io.HARDWARE_DIR_ENVVAR}, or a path).'
         )
         ttk.Button(frame, text='Browse…', command=self.browse_hardware).grid(row=1,
             column=2, sticky='ew'
@@ -699,44 +758,68 @@ class App:
 
     def refresh_hardware(self):
         configs = config_io.list_hardware_configs()
-        self.hardware_menu['values'] = [DEFAULT_HARDWARE] + list(configs)
+        label = default_hardware_label()
+        self.hardware_menu['values'] = [label] + list(configs)
+        if is_default_hardware(self.hardware_var.get()):
+            self.hardware_var.set(label)
 
     def refresh_boards(self):
         self.append_log('Looking for boards…\n', 'note')
 
         def find():
+            out = None
             try:
                 out = subprocess.run(command_argv('olf-boards', []), env=child_env(),
                     capture_output=True, text=True, timeout=60, **popen_kwargs()
                 )
-                boards = json.loads(out.stdout.strip().splitlines()[-1])
+                found = json.loads(out.stdout.strip().splitlines()[-1])
             except Exception as err:
-                self.root.after(0, self.append_log, f'Could not list boards: {err}\n',
-                    'error'
+                self.root.after(0, self.append_log, f'Could not list boards: {err}\n'
+                    f'{out.stderr if out else ""}', 'error'
                 )
                 return
-            self.root.after(0, self.set_boards, boards)
+            if out.stderr.strip():
+                self.root.after(0, self.append_log, out.stderr, 'note')
+            self.root.after(0, self.set_boards, found['boards'], found['ports'])
 
         threading.Thread(target=find, daemon=True).start()
 
-    def set_boards(self, boards):
+    def set_boards(self, boards, ports=()):
         self.boards = dict()
         for port, fqbn, is_driver in boards:
             kind = 'driver board' if is_driver else fqbn
             self.boards[f'{port} ({kind})'] = (port, fqbn, is_driver)
+        recognized = list(self.boards)
+
+        # Other serial ports can be picked by hand (e.g. a clone Arduino Mega, with a
+        # USB chip that doesn't identify it), but are never used automatically.
+        found_ports = {port.upper() for port, _, _ in boards}
+        others = [p for p in ports if p[0].upper() not in found_ports]
+        for port, description, usb_id, _ in others:
+            details = ', '.join(x for x in (description, f'USB {usb_id}' if usb_id else
+                '') if x
+            )
+            label = f'{port} ({details}) - not recognized, use as an Arduino Mega'
+            self.boards[label] = (port, 'arduino:avr:mega', False)
 
         self.board_menu['values'] = [AUTO_BOARD] + list(self.boards)
         if self.board_var.get() not in self.boards:
             self.board_var.set(AUTO_BOARD)
 
-        if boards:
-            self.append_log('Boards: ' + ', '.join(self.boards) + '\n', 'note')
+        if recognized:
+            self.append_log('Boards: ' + ', '.join(recognized) + '\n', 'note')
         else:
             self.append_log('No boards found. Is the board plugged in?\n', 'error')
+        if others and not recognized:
+            self.append_log('Other serial ports (pick one under Board to use it as an '
+                'Arduino Mega):\n' + ''.join(f'  {port}: {description}'
+                f"{f', USB {usb_id}' if usb_id else ''}\n"
+                for port, description, usb_id, _ in others), 'note'
+            )
 
     def hardware_args(self):
         h = self.hardware_var.get().strip()
-        if not h or h == DEFAULT_HARDWARE:
+        if is_default_hardware(h):
             return []
         return ['-r', h]
 
@@ -851,7 +934,7 @@ class App:
     def hardware_path(self):
         """Returns path of the selected hardware config. Raises IOError if none."""
         h = self.hardware_var.get().strip()
-        return config_io.hardware_config_path(None if h in ('', DEFAULT_HARDWARE) else h)
+        return config_io.hardware_config_path(None if is_default_hardware(h) else h)
 
     def check_hardware(self, manual=False):
         try:

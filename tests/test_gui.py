@@ -147,3 +147,23 @@ def test_format_duration():
     assert gui.format_duration(65) == '1:05'
     assert gui.format_duration(3725) == '1:02:05'
     assert gui.format_duration(-3) == '0:00'
+
+
+def test_default_hardware_label(monkeypatch, tmp_path):
+    gui = pytest.importorskip('olfactometer.gui')
+    from olfactometer import config_io
+
+    envvar = config_io.DEFAULT_HARDWARE_ENVVAR
+    monkeypatch.delenv(envvar, raising=False)
+    assert 'not set' in gui.default_hardware_label()
+
+    (tmp_path / 'rig1.yaml').write_text('balance_pin: 2\navailable_valve_pins: [3]\n')
+    monkeypatch.setenv(config_io.HARDWARE_DIR_ENVVAR, str(tmp_path))
+    monkeypatch.setenv(envvar, 'rig1')
+    label = gui.default_hardware_label()
+    assert label == f'(default: rig1, from {envvar})'
+    assert gui.is_default_hardware(label) and gui.is_default_hardware('(default)')
+    assert gui.is_default_hardware('') and not gui.is_default_hardware('rig1')
+
+    monkeypatch.setenv(envvar, 'rig2')
+    assert 'NOT FOUND' in gui.default_hardware_label()
