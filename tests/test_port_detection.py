@@ -24,13 +24,13 @@ def cli_json(*boards):
     return json.dumps(out).encode()
 
 
-def linux_ft4232h(prefix='/dev/ttyUSB', first=0, bus='1-1.2'):
+def linux_ft4232h(prefix='/dev/ttyUSB', first=0, bus='1-1.2', serial='OLF0001'):
     return [SimpleNamespace(device=f'{prefix}{first + i}', vid=0x0403, pid=0x6011,
-        location=f'{bus}:1.{i}', serial_number=None) for i in range(4)
+        location=f'{bus}:1.{i}', serial_number=serial) for i in range(4)
     ]
 
 
-def windows_ft4232h(first=3, serial='FT6ABC12'):
+def windows_ft4232h(first=3, serial='OLF0001'):
     return [SimpleNamespace(device=f'COM{first + i}', vid=0x0403, pid=0x6011,
         location=None, serial_number=serial + 'ABCD'[i] if serial else None)
         for i in range(4)
@@ -72,10 +72,38 @@ def test_fqbn_options_still_match(fake):
     assert upload.get_port_and_fqbn(fqbn=fqbn) == (MEGA[0], fqbn)
 
 
-def test_recognized_board_preferred_over_ft4232h(fake):
-    # e.g. a 4-port RS-232 adapter with the same FTDI chip, next to a real Mega
-    fake(cli_boards=[MEGA], comports=linux_ft4232h())
+def test_other_ft4232h_ignored(fake):
+    # e.g. 4-port RS-232 adapters with the same FTDI chip
+    adapters = linux_ft4232h(serial='FT6ABC12') + linux_ft4232h(first=4, serial=None)
+    fake(cli_boards=[MEGA], comports=adapters)
     assert upload.get_port_and_fqbn() == MEGA
+
+    fake(comports=adapters)
+    with pytest.raises(IOError, match='no boards found'):
+        upload.get_port_and_fqbn()
+
+    fake(comports=windows_ft4232h(serial='FT6ABC12'), windows=True)
+    with pytest.raises(IOError, match='no boards found'):
+        upload.get_port_and_fqbn()
+
+
+def test_driver_board_and_arduino_ambiguous(fake):
+    fake(cli_boards=[MEGA, UNO], comports=linux_ft4232h())
+    with pytest.raises(IOError, match='driver board'):
+        upload.get_port_and_fqbn(fqbn='arduino:avr:mega')
+    assert upload.get_port_and_fqbn(fqbn='arduino:avr:uno') == UNO
+    assert upload.get_port_and_fqbn(port='/dev/ttyUSB0')[1] == upload.DRIVER_BOARD_FQBN
+
+
+def test_unprogrammed_driver_board_needs_port(fake):
+    fake(comports=linux_ft4232h(serial=None))
+    with pytest.raises(IOError, match='no boards found'):
+        upload.get_port_and_fqbn()
+    assert upload.get_port_and_fqbn(port='/dev/ttyUSB0') == (
+        '/dev/ttyUSB0', upload.DRIVER_BOARD_FQBN
+    )
+    with pytest.raises(IOError, match='no boards found'):
+        upload.get_port_and_fqbn(port='/dev/ttyUSB1')
 
 
 def test_driver_board_linux(fake):
@@ -96,14 +124,21 @@ def test_driver_board_windows_serial_letters(fake):
     assert upload.get_port_and_fqbn(port='com3')[1] == upload.DRIVER_BOARD_FQBN
 
 
-def test_driver_board_windows_no_serial(fake):
+def test_driver_board_windows_unknown_channels(fake):
+    # e.g. an unprogrammed board, named by any of its ports
     fake(comports=windows_ft4232h(first=9, serial=None), windows=True)
+    with pytest.raises(IOError, match='no boards found'):
+        upload.get_port_and_fqbn()
     # COM9 < COM10, despite string order
-    assert upload.get_port_and_fqbn() == ('COM9', upload.DRIVER_BOARD_FQBN)
+    assert upload.get_port_and_fqbn(port='COM9') == ('COM9', upload.DRIVER_BOARD_FQBN)
+    with pytest.raises(IOError, match='no boards found'):
+        upload.get_port_and_fqbn(port='COM10')
 
 
 def test_two_driver_boards(fake):
-    fake(comports=linux_ft4232h() + linux_ft4232h(first=4, bus='1-1.3'))
+    fake(comports=linux_ft4232h() +
+        linux_ft4232h(first=4, bus='1-1.3', serial='OLF0002')
+    )
     with pytest.raises(IOError, match='multiple'):
         upload.get_port_and_fqbn()
     assert upload.get_port_and_fqbn(port='/dev/ttyUSB4')[0] == '/dev/ttyUSB4'

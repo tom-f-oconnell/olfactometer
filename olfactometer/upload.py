@@ -147,6 +147,9 @@ def make_arduino_sketch_and_libraries(sketch_dir, arduino_lib_dir,
 # (port A) is wired to an ATmega2560, numbered as an Arduino Mega 2560.
 DRIVER_BOARD_USB_ID = (0x0403, 0x6011)
 DRIVER_BOARD_FQBN = 'arduino:avr:mega'
+# Written to each driver board's settings memory (EEPROM) when it is first set up, to
+# tell it from other FT4232H devices (e.g. 4-port RS-232 adapters).
+DRIVER_BOARD_SERIAL_PREFIX = 'OLF'
 
 
 def _same_port(a, b):
@@ -165,45 +168,52 @@ def _natural_key(s):
     return [int(x) if x.isdigit() else x for x in re.split(r'(\d+)', s)]
 
 
-def driver_board_ports():
+def driver_board_ports(any_serial=False):
     """Returns ports of each connected driver board's valve controller (its port A).
 
-    Only USB descriptors are read: no port is opened.
+    Only FT4232H chips whose serial number starts with `DRIVER_BOARD_SERIAL_PREFIX`
+    count, unless `any_serial=True`. Only USB descriptors are read: no port is opened.
     """
     from serial.tools import list_ports
 
-    first_channel_ports = []
-    unknown_channel_ports = []
+    # serial number (without any channel letter) -> [(port, channel or None), ...]
+    chips = dict()
     for p in list_ports.comports():
         if (p.vid, p.pid) != DRIVER_BOARD_USB_ID:
             continue
 
+        sn = p.serial_number or ''
+        channel = None
         # Linux (e.g. '1-1.2:1.0'), and Windows when not using the FTDI driver: ends in
         # the USB interface number, which is 0 for port A.
         loc = p.location
         if loc and ':' in loc:
-            if loc.rsplit('.', 1)[-1] == '0':
-                first_channel_ports.append(p.device)
-            continue
+            channel = int(loc.rsplit('.', 1)[-1])
 
         # The FTDI driver on Windows appends the channel letter to the serial number.
-        sn = p.serial_number
-        if sn and len(sn) > 1 and sn[-1] in 'ABCD':
-            if sn[-1] == 'A':
-                first_channel_ports.append(p.device)
+        elif len(sn) > 1 and sn[-1] in 'ABCD':
+            channel = 'ABCD'.index(sn[-1])
+            sn = sn[:-1]
+
+        if not any_serial and not sn.startswith(DRIVER_BOARD_SERIAL_PREFIX):
             continue
 
-        unknown_channel_ports.append(p.device)
+        chips.setdefault(sn, []).append((p.device, channel))
 
-    # Without either of the above, the 4 ports are at least numbered / named in order
-    # (COM ports on Windows, and the A-D suffix on macOS).
-    if len(unknown_channel_ports) == 4:
-        first_channel_ports.append(min(unknown_channel_ports, key=_natural_key))
+    first_channel_ports = []
+    for sn, port_channels in chips.items():
+        first_channel_ports.extend(p for p, c in port_channels if c == 0)
 
-    elif len(unknown_channel_ports) > 0:
-        warnings.warn('could not tell which of these FT4232H ports is port A of a '
-            f'driver board: {unknown_channel_ports}. pass -p/--port.'
-        )
+        # Without either of the above, the 4 ports are at least numbered / named in
+        # order (COM ports on Windows, and the A-D suffix on macOS).
+        unknown = [p for p, c in port_channels if c is None]
+        if len(unknown) == 4:
+            first_channel_ports.append(min(unknown, key=_natural_key))
+
+        elif len(unknown) > 0:
+            warnings.warn('could not tell which of these FT4232H ports is port A of a '
+                f'driver board: {unknown}. pass -p/--port.'
+            )
 
     return first_channel_ports
 
@@ -244,10 +254,11 @@ def get_port_and_fqbn(port=None, fqbn=None, will_upload=True):
     """
     Returns (port, fqbn). Any passed inputs will be returned unchanged.
 
-    If either input is passed, only boards matching it are considered. Boards
-    arduino-cli recognizes come first. Only if none of those match, port A of a
-    mixing-olfactometer driver board is considered (as an Arduino Mega), since its USB
-    IDs are those of a generic FTDI chip. No ports are opened here.
+    If either input is passed, only boards matching it are considered. Candidates are
+    boards arduino-cli recognizes, and port A of any mixing-olfactometer driver board
+    (as an Arduino Mega). Driver boards are found by their serial number
+    (`DRIVER_BOARD_SERIAL_PREFIX`), or, at a passed port, by USB IDs alone (for a board
+    whose settings memory has not been written yet). No ports are opened here.
     """
     # Don't want any of the IOErrors in this case, because only using this
     # function to get the fqbn here. No need to actually communicate with the
@@ -279,11 +290,10 @@ def get_port_and_fqbn(port=None, fqbn=None, will_upload=True):
             (fqbn is None or _same_fqbn(f, fqbn))
         ]
 
-    found = matching(arduino_cli_boards())
-    from_driver_board = False
-    if len(found) == 0:
-        found = matching([(p, DRIVER_BOARD_FQBN) for p in driver_board_ports()])
-        from_driver_board = True
+    driver_board_found = matching([(p, DRIVER_BOARD_FQBN)
+        for p in driver_board_ports(any_serial=port is not None)
+    ])
+    found = matching(arduino_cli_boards()) + driver_board_found
 
     match_str = ' and '.join(f'{k}={v}' for k, v in (('port', port), ('fqbn', fqbn))
         if v is not None
@@ -302,16 +312,19 @@ def get_port_and_fqbn(port=None, fqbn=None, will_upload=True):
         raise IOError(err_msg)
 
     if len(found) > 1:
-        found_str = '\n'.join(f'{p} ({f})' for p, f in found)
+        found_str = '\n'.join(f'{p} ({f}' +
+            (', driver board)' if (p, f) in driver_board_found else ')')
+            for p, f in found
+        )
         raise IOError(f'found multiple boards{match_str}:\n{found_str}\n'
             'pass -p/--port (and/or -f/--fqbn) to pick one.'
         )
 
     found_port, found_fqbn = found[0]
-    board_str = 'driver board (as ' if from_driver_board else 'board '
-    print(f'Detected {board_str}{found_fqbn}{")" if from_driver_board else ""} on '
-        f'port {found_port}'
-    )
+    if len(driver_board_found) > 0:
+        print(f'Detected driver board (as {found_fqbn}) on port {found_port}')
+    else:
+        print(f'Detected board {found_fqbn} on port {found_port}')
 
     if port is not None:
         found_port = port

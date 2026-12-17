@@ -129,7 +129,7 @@ If they are all on one known port (like port C of the
 [mixing-olfactometer](https://github.com/ejhonglab/mixing-olfactometer) driver
 board), name it in the hardware config instead, and no other port is searched or opened:
 ```
-flow_controllers_port: /dev/serial/by-id/usb-FTDI_Quad_RS232-HS-if02-port0
+flow_controllers_port: /dev/serial/by-id/usb-FTDI_Quad_RS232-HS_OLF0001-if02-port0
 ```
 (or e.g. `COM7` on Windows). `safe_usb_ids_to_check_for_mfcs` is then not needed.
 
@@ -350,8 +350,11 @@ olf -u <config-file>
 The Arduino (or the [mixing-olfactometer](https://github.com/ejhonglab/mixing-olfactometer)
 driver board) is found by itself, if it is the only one connected. Otherwise, pick one
 with `-p <port>` (and/or `-f <FQBN>`, e.g. `-f arduino:avr:mega`, if only one is of that
-kind). The driver board is only used if no Arduino that `arduino-cli` recognizes matches.
-Finding it only reads USB names, and opens no port.
+kind). The driver board is found by its serial number (starting with `OLF`, written once
+per board, as in its
+[README](https://github.com/ejhonglab/mixing-olfactometer/tree/main/electronics#usb-settings-once-per-board)),
+or used at a port named with `-p` before that. Finding boards only reads USB names and
+IDs, and opens no port.
 
 To see which ports your Arduinos are on, you can run:
 ```
