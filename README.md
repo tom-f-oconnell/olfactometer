@@ -4,12 +4,15 @@ is a desktop app, and command line programs that also cover more specialized use
 
 ### Installing the app
 
-**Windows:**
+**Windows** (7 SP1 or newer):
 1. Download [Olfactometer-Setup.exe](https://github.com/tom-f-oconnell/olfactometer/releases/latest/download/Olfactometer-Setup.exe).
 2. Open it. If Windows says it "protected your PC", click **More info**, then
    **Run anyway** (the installer isn't signed).
 3. Click through the installer. It needs no administrator rights, and adds an
    **Olfactometer** icon to the desktop and the Start menu.
+
+On Windows 7, if the installer says update KB2533623 is needed, get it from the
+Microsoft Update Catalog (on another computer, if needed, and copy it over).
 
 **Linux:** download
 [Olfactometer-linux.tar.gz](https://github.com/tom-f-oconnell/olfactometer/releases/latest/download/Olfactometer-linux.tar.gz),
@@ -26,6 +29,24 @@ opens (and every few hours), and shows a bar at the top to install one. It also 
 the hardware config: if it's in a git repository with newer changes, the bar offers to
 show the changes and update it (only once you approve), and it says if the current code
 finds problems with it.
+
+### Updating computers without internet
+
+1. On a computer with internet, either:
+   - in the app, click **Save update to USB drive…** (on **Firmware & info**), and pick
+     the USB drive. It offers to also save the hardware configs in the folder of the
+     current one (and their git history, if it's a git repository), or
+   - download
+     [olfactometer-update.zip](https://github.com/tom-f-oconnell/olfactometer/releases/latest/download/olfactometer-update.zip),
+     and extract it to the top of the USB drive (giving an `olfactometer-update`
+     folder). Hardware configs can be copied by hand into an
+     `olfactometer-update\hardware` folder.
+2. Plug the drive into the other computer, with the app open. The bar at the top offers
+   the update, and any hardware config that differs from the one on the drive (showing
+   the differences, and only replacing it once you approve, keeping a backup).
+
+The app only installs updates signed by this repository's CI, so a corrupted or altered
+copy is refused.
 
 ### Using the app
 
@@ -400,6 +421,18 @@ pyinstaller --noconfirm packaging/olfactometer.spec
 ```
 `dist/Olfactometer/` then has the app (`Olfactometer`) and `olf-cli`, which runs any
 command (e.g. `olf-cli olf config.yaml`).
+
+The Windows app is built with 32-bit Python 3.8 (the last to support Windows 7), with
+the Universal C Runtime bundled, and checked for functions Windows 7 lacks
+(`scripts/check_win7_compat.py`). The tests run on that Python too, so code must stay
+3.8-compatible.
+
+Releases include `manifest.json` (version, notes, and each file's SHA-256), signed
+(Ed25519) with the `UPDATE_SIGNING_KEY` secret; the public key is in
+`olfactometer/updates.py`. If the key is lost, make a new one
+(`openssl genpkey -algorithm ed25519`), set the secret, and put its public key in
+`updates.py`. Installed apps then need the next version installed by hand (they only
+accept updates signed with the key they have).
 
 
 #### Testing valves

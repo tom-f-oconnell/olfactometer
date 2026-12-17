@@ -23,6 +23,8 @@ Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
 CloseApplications=yes
+; Windows 7 SP1 or newer (the app is built with 32-bit Python 3.8, the last to support 7)
+MinVersion=6.1sp1
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop icon"; GroupDescription: "Shortcuts:"
@@ -42,3 +44,23 @@ Name: "{userdesktop}\Olfactometer"; Filename: "{app}\Olfactometer.exe"; Tasks: d
 Filename: "{app}\Olfactometer.exe"; Description: "Open Olfactometer now"; Flags: nowait postinstall skipifsilent
 ; Reopens it after an update from within it (which runs this silently)
 Filename: "{app}\Olfactometer.exe"; Flags: nowait; Check: WizardSilent
+
+[Code]
+function GetModuleHandle(Name: String): Cardinal;
+  external 'GetModuleHandleW@kernel32.dll stdcall';
+function GetProcAddress(Module: Cardinal; Name: AnsiString): Cardinal;
+  external 'GetProcAddress@kernel32.dll stdcall';
+
+{ Python 3.8 needs SetDefaultDllDirectories, which Windows 7 only has with update
+  KB2533623 (or a later one including it). }
+function InitializeSetup(): Boolean;
+begin
+  Result := True;
+  if GetProcAddress(GetModuleHandle('kernel32.dll'), 'SetDefaultDllDirectories') = 0 then
+  begin
+    SuppressibleMsgBox('This computer needs Windows update KB2533623 (from Microsoft''s ' +
+      'Update Catalog, which can be copied over on a USB drive) before Olfactometer can ' +
+      'run. Install that, then run this installer again.', mbCriticalError, MB_OK, IDOK);
+    Result := False;
+  end;
+end;

@@ -1,5 +1,5 @@
-# Runs the tests on Linux and Windows (as on the acquisition computers). No hardware or
-# arduino-cli is needed.
+# Runs the tests on Linux and Windows (as on the acquisition computers, with the Python
+# the Windows app is built with). No hardware or arduino-cli is needed.
 name: Tests
 
 on:
@@ -12,7 +12,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        include:
+          - os: ubuntu-latest
+            python: '3.12'
+            arch: x64
+          # As the Windows app is built (for Windows 7).
+          - os: windows-latest
+            python: '3.8'
+            arch: x86
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -21,7 +28,8 @@ jobs:
 
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.12'
+          python-version: ${{ matrix.python }}
+          architecture: ${{ matrix.arch }}
 
       - run: pip install -e . -r test_requirements.txt
 

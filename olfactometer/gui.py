@@ -28,6 +28,7 @@ DEFAULT_HARDWARE = '(default)'
 SETTINGS_FILE = 'gui_settings.json'
 STOP_GRACE_S = 8.0
 UPDATE_CHECK_INTERVAL_S = 6 * 3600
+USB_CHECK_INTERVAL_S = 5
 
 
 def command_argv(command, args):
@@ -250,6 +251,9 @@ class App:
         self.refresh_boards()
         self.poll()
         self.root.after(2000, self.check_updates)
+        self.usb_seen = None
+        self.usb_checking = False
+        self.root.after(3000, self.poll_usb)
 
     # Settings ---------------------------------------------------------------------
 
@@ -334,7 +338,7 @@ class App:
         self.hardware_var = self.saved_var('hardware', DEFAULT_HARDWARE)
         self.hardware_menu = ttk.Combobox(frame, textvariable=self.hardware_var)
         self.hardware_menu.grid(row=1, column=1, sticky='ew', padx=4, pady=2)
-        self.hardware_menu.bind('<<ComboboxSelected>>', lambda _: self.check_hardware())
+        self.hardware_menu.bind('<<ComboboxSelected>>', lambda _: self.hardware_changed())
         Tooltip(self.hardware_menu, 'Pins / flow controllers of this rig. Used by '
             'configs with a generator, and the valve and line tools. (default) uses '
             f'{config_io.DEFAULT_HARDWARE_ENVVAR}.'
@@ -586,6 +590,14 @@ class App:
         ttk.Button(box, text='Create desktop shortcut', command=self.create_shortcut
             ).grid(row=1, column=2, pady=(4, 0)
         )
+        button = ttk.Button(box, text='Save update to USB drive…', command=
+            self.save_update
+        )
+        button.grid(row=1, column=3, padx=6, pady=(4, 0))
+        Tooltip(button, 'On a computer with internet: saves the latest version of this '
+            'program (and, optionally, hardware configs) to a USB drive. Plugging the '
+            'drive into a computer without internet then offers the update there.'
+        )
         return tab
 
     def build_status(self):
@@ -761,6 +773,8 @@ class App:
     def check_updates(self, manual=False):
         if not manual:
             self.root.after(UPDATE_CHECK_INTERVAL_S * 1000, self.check_updates)
+        else:
+            self.usb_seen = None
 
         def done(update):
             if update is None:
@@ -777,7 +791,7 @@ class App:
 
         def error(err):
             if manual:
-                messagebox.showerror(TITLE, str(err))
+                messagebox.showerror(TITLE, f'Could not check for updates: {err}')
             else:
                 self.append_log(f'Could not check for updates: {err}\n', 'note')
 
@@ -786,7 +800,8 @@ class App:
 
     def offer_app_update(self, update):
         text = f"Installed: {update['current'] or 'unknown'}\n"
-        text += f"Latest: {update['latest']}\n\n"
+        where = 'On the USB drive' if update.get('source') == 'usb' else 'Latest'
+        text += f"{where}: {update['latest']}\n\n"
         if update.get('local_changes'):
             text += ('Your copy of the code has changes of its own (these are kept, but '
                 'the update stops if they conflict):\n' + update['local_changes'] +
@@ -829,12 +844,18 @@ class App:
         subprocess.Popen([program] + args, close_fds=True, **popen_kwargs())
         self.on_close()
 
-    def check_hardware(self, manual=False):
+    def hardware_changed(self):
+        self.usb_seen = None
+        self.check_hardware()
+
+    def hardware_path(self):
+        """Returns path of the selected hardware config. Raises IOError if none."""
         h = self.hardware_var.get().strip()
+        return config_io.hardware_config_path(None if h in ('', DEFAULT_HARDWARE) else h)
+
+    def check_hardware(self, manual=False):
         try:
-            path = config_io.hardware_config_path(None if h in ('', DEFAULT_HARDWARE)
-                else h
-            )
+            path = self.hardware_path()
         except IOError as err:
             self.hide_banner_item('hardware')
             self.hide_banner_item('hardware_problems')
@@ -882,31 +903,138 @@ class App:
         self.in_background(lambda: updates.check_hardware(path), done, error)
 
     def offer_hardware_update(self, info):
-        text = (f"{info['path']}\n\nChanges to it in {info['upstream']}:\n" +
-            '\n'.join(info['commits']) + '\n\n' + info['diff']
-        )
         buttons = [('Update', lambda: self.update_hardware(info)), ('Cancel', None)]
-        if info['local_changes']:
-            text = ('This file has changes here that are not committed, so it can not '
-                'be updated from here. Commit or undo them first.\n\n' + text
+        if info.get('source') == 'file':
+            text = (f"Updating replaces {info['path']} with the copy on "
+                f"{info['upstream']}. The current file is kept as a backup next to it."
             )
-            buttons = [('Close', None)]
+            if info['repo'] is not None:
+                text += (f" It is in the git repository {info['repo']}, where this will "
+                    'be an uncommitted change.'
+                )
+            text += '\n\nDifferences (- this computer, + USB drive):\n\n' + info['diff']
         else:
-            text = (f"Updating brings all {info['behind']} new commit(s) of "
-                f"{info['repo']} (not only this file).\n\n" + text
+            text = (f"{info['path']}\n\nChanges to it in {info['upstream']}:\n" +
+                '\n'.join(info['commits']) + '\n\n' + info['diff']
             )
+            if info['local_changes']:
+                text = ('This file has changes here that are not committed, so it can '
+                    'not be updated from here. Commit or undo them first.\n\n' + text
+                )
+                buttons = [('Close', None)]
+            else:
+                text = (f"Updating brings all {info['behind']} new commit(s) of "
+                    f"{info['upstream']} into {info['repo']} (not only for this file)."
+                    '\n\n' + text
+                )
         Dialog(self.root, 'Hardware config update', text, buttons)
 
     def update_hardware(self, info):
-        def done(_):
+        def done(backup):
             self.hide_banner_item('hardware')
-            messagebox.showinfo(TITLE, 'Hardware config updated.')
+            self.hide_banner_item('usb_hardware')
+            message = 'Hardware config updated.'
+            if backup is not None:
+                message += f'\n\nThe old version is saved as:\n{backup}'
+            messagebox.showinfo(TITLE, message)
+            self.usb_seen = None
             self.check_hardware()
 
         def error(err):
             messagebox.showerror(TITLE, f'Update failed: {err}')
 
-        self.in_background(lambda: updates.git_update(info['repo']), done, error)
+        self.in_background(lambda: updates.apply_hardware_update(info), done, error)
+
+    def poll_usb(self):
+        """Checks for update folders on USB drives, when drives change."""
+        self.root.after(USB_CHECK_INTERVAL_S * 1000, self.poll_usb)
+        if self.usb_checking:
+            return
+        try:
+            hardware = self.hardware_path()
+        except IOError:
+            hardware = None
+
+        def work():
+            dirs = updates.find_update_dirs()
+            seen = []
+            for d in dirs:
+                try:
+                    seen.append((d, os.path.getmtime(join(d, updates.MANIFEST))))
+                except OSError:
+                    seen.append((d, None))
+            if seen == self.usb_seen:
+                return None
+            app, errors = updates.check_usb(dirs)
+            hw = updates.check_usb_hardware(hardware, dirs) if hardware else None
+            return seen, app, errors, hw
+
+        def done(result):
+            self.usb_checking = False
+            if result is None:
+                return
+            self.usb_seen, app, errors, hw = result
+            if app is not None:
+                self.show_banner_item('usb_app', 'The USB drive has a newer version of '
+                    f"this program ({app['latest']}).", 'Update…',
+                    lambda: self.offer_app_update(app)
+                )
+            else:
+                self.hide_banner_item('usb_app')
+            if errors:
+                self.show_banner_item('usb_error', 'The update on the USB drive can not '
+                    'be used.', 'Details', lambda: Dialog(self.root, 'USB drive update',
+                    '\n\n'.join(errors), [('Close', None)])
+                )
+            else:
+                self.hide_banner_item('usb_error')
+            if hw is not None:
+                self.show_banner_item('usb_hardware', 'The USB drive has a different '
+                    f"version of hardware config {split(hw['path'])[1]}.", 'Review…',
+                    lambda: self.offer_hardware_update(hw)
+                )
+            else:
+                self.hide_banner_item('usb_hardware')
+
+        def error(err):
+            self.usb_checking = False
+            self.append_log(f'Could not check USB drives for updates: {err}\n', 'note')
+            self.usb_seen = []
+
+        self.usb_checking = True
+        self.in_background(work, done, error)
+
+    def save_update(self):
+        roots = updates.drive_roots()
+        dest = filedialog.askdirectory(title='Choose the USB drive to save the update '
+            'to', initialdir=roots[0] if roots else None, mustexist=True
+        )
+        if not dest:
+            return
+
+        hardware_dir = None
+        try:
+            hardware_dir = dirname(self.hardware_path())
+        except IOError:
+            pass
+        if hardware_dir is not None and not messagebox.askyesno(TITLE, 'Also save '
+            f'the hardware configs in {hardware_dir}?'):
+
+            hardware_dir = None
+
+        self.state_var.set('Saving update to USB drive…')
+
+        def done(d):
+            self.state_var.set('Idle')
+            messagebox.showinfo(TITLE, f'Saved the update to:\n{d}\n\nPlug the drive '
+                'into the computer to update, and open this program there.'
+            )
+
+        def error(err):
+            self.state_var.set('Idle')
+            messagebox.showerror(TITLE, f'Could not save the update: {err}')
+
+        self.in_background(lambda: updates.save_update(dest, hardware_dir), done, error)
 
     # Commands ---------------------------------------------------------------------
 

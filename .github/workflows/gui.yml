@@ -27,11 +27,20 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # (the oldest available Ubuntu, so the Linux app runs on older systems too)
-        os: [windows-latest, ubuntu-22.04]
+        include:
+          # 32-bit Python 3.8: the last to support Windows 7 (which the acquisition
+          # computers run), and runs on 32-bit Windows too.
+          - os: windows-latest
+            python: '3.8'
+            arch: x86
+          # (the oldest available Ubuntu, so the Linux app runs on older systems too)
+          - os: ubuntu-22.04
+            python: '3.12'
+            arch: x64
     runs-on: ${{ matrix.os }}
     outputs:
       firmware_current: ${{ steps.firmware.outputs.current }}
+      commit: ${{ steps.firmware.outputs.commit }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -41,7 +50,8 @@ jobs:
 
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.12'
+          python-version: ${{ matrix.python }}
+          architecture: ${{ matrix.arch }}
 
       - run: pip install -e . pyinstaller
 
@@ -50,6 +60,7 @@ jobs:
         id: firmware
         shell: bash
         run: |
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           python -c "import olfactometer"
           version=$(python -m olfactometer olf-version-str | tail -n 1)
           if ls olfactometer/firmware/prebuilt/ | grep -qF "$version"; then
@@ -70,6 +81,22 @@ jobs:
       - if: steps.firmware.outputs.current == 'true'
         run: pyinstaller --noconfirm packaging/olfactometer.spec
 
+      # Windows 7 may not have the Universal C Runtime (Windows 10+ does), so it is
+      # bundled with the app (as Microsoft allows), from the Windows SDK.
+      - name: Bundle the Universal C Runtime
+        if: steps.firmware.outputs.current == 'true' && runner.os == 'Windows'
+        shell: bash
+        run: |
+          ucrt=$(ls -d "/c/Program Files (x86)/Windows Kits/10/Redist/"*/ucrt/DLLs/x86 \
+            | sort -V | tail -n 1)
+          echo "From $ucrt"
+          cp "$ucrt"/*.dll dist/Olfactometer/
+          cp "$ucrt"/*.dll dist/Olfactometer/_internal/
+
+      - name: Check for Windows 7 incompatibilities
+        if: steps.firmware.outputs.current == 'true' && runner.os == 'Windows'
+        run: python scripts/check_win7_compat.py dist/Olfactometer
+
       - name: Check the app runs its commands
         if: steps.firmware.outputs.current == 'true'
         shell: bash
@@ -85,8 +112,9 @@ jobs:
         if: steps.firmware.outputs.current == 'true' && runner.os == 'Windows'
         shell: bash
         run: |
+          # (Inno Setup 6: its installers support Windows 7 SP1)
           iscc="/c/Program Files (x86)/Inno Setup 6/ISCC.exe"
-          [ -f "$iscc" ] || choco install innosetup -y --no-progress
+          [ -f "$iscc" ] || choco install innosetup --version 6.7.1 -y --no-progress
           "$iscc" -DAppVersion="$VERSION" packaging/windows/olfactometer.iss
 
       # Installs silently (as updates from within the app do, which then reopen it),
@@ -144,12 +172,14 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
+          pattern: gui-*
           merge-multiple: true
       - env:
           GH_TOKEN: ${{ github.token }}
+          SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
         run: |
           tag="v0.1.${{ github.run_number }}"
-          sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/master" --jq .sha)
+          sha="${{ needs.build.outputs.commit }}"
           # Notes list the commits since the last release (shown when updating).
           prev=$(gh release view -R "$GITHUB_REPOSITORY" --json tagName --jq .tagName \
             2>/dev/null || true)
@@ -159,6 +189,38 @@ jobs:
           else
             echo "First release of the app." > notes.md
           fi
+
+          # Manifest of the files' hashes, signed (Ed25519) so the app can check
+          # updates from anywhere, e.g. a USB drive. The public key is in
+          # olfactometer/updates.py.
+          if [ -z "$SIGNING_KEY" ]; then
+            echo "::error::secret UPDATE_SIGNING_KEY is not set"
+            exit 1
+          fi
+          VERSION="0.1.${{ github.run_number }}" COMMIT="$sha" python3 - <<'PY'
+          import hashlib, json, os
+          files = {}
+          for name in ('Olfactometer-Setup.exe', 'Olfactometer-linux.tar.gz'):
+              with open(name, 'rb') as f:
+                  data = f.read()
+              files[name] = {'sha256': hashlib.sha256(data).hexdigest(), 'size': len(data)}
+          with open('notes.md') as f:
+              notes = f.read()
+          manifest = {'version': os.environ['VERSION'], 'commit': os.environ['COMMIT'],
+              'notes': notes, 'files': files}
+          with open('manifest.json', 'w') as f:
+              json.dump(manifest, f, indent=2)
+          PY
+          printf '%s\n' "$SIGNING_KEY" > key.pem
+          openssl pkeyutl -sign -inkey key.pem -rawin -in manifest.json -out manifest.sig
+          rm key.pem
+
+          # Everything to copy to a USB drive (for computers without internet).
+          mkdir olfactometer-update
+          cp Olfactometer-Setup.exe manifest.json manifest.sig olfactometer-update/
+          zip -r olfactometer-update.zip olfactometer-update
+
           gh release create "$tag" -R "$GITHUB_REPOSITORY" --target "$sha" --latest \
             --title "Olfactometer $tag" --notes-file notes.md \
-            Olfactometer-Setup.exe Olfactometer-linux.tar.gz
+            Olfactometer-Setup.exe Olfactometer-linux.tar.gz manifest.json manifest.sig \
+            olfactometer-update.zip

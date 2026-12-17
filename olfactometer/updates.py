@@ -3,10 +3,15 @@ Checks for, and installs, updates to this program, and to the hardware config's 
 repository (for the GUI).
 
 The installed app (see packaging/) is updated from GitHub releases, which CI publishes for
-each change to the repo. A git checkout of this repo (a development install) is updated
-with git, as is the repository a hardware config is in.
+each change to the repo, or from a copy of one on a USB drive (for computers without
+internet). Either way, a manifest signed by CI lists the files' hashes, and they are only
+installed if they match. A git checkout of this repo (a development install) is updated
+with git, as is the repository a hardware config is in (also from a git bundle on a USB
+drive, or by copying a file from one, after showing the changes).
 """
 
+import difflib
+import hashlib
 import json
 import os
 from os.path import abspath, dirname, isdir, join, relpath
@@ -17,13 +22,14 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import urllib.error
 import urllib.request
 import warnings
 
 import yaml
 
-from olfactometer import THIS_PACKAGE_DIR
+from olfactometer import THIS_PACKAGE_DIR, ed25519
 
 REPO = 'tom-f-oconnell/olfactometer'
 LATEST_RELEASE_URL = f'https://api.github.com/repos/{REPO}/releases/latest'
@@ -31,6 +37,16 @@ TIMEOUT_S = 15
 
 WINDOWS_ASSET = 'Olfactometer-Setup.exe'
 LINUX_ASSET = 'Olfactometer-linux.tar.gz'
+MANIFEST = 'manifest.json'
+SIGNATURE = 'manifest.sig'
+
+# Folder (at the top of a USB drive) that updates are found in.
+USB_DIR_NAME = 'olfactometer-update'
+USB_HARDWARE_DIR = 'hardware'
+
+# Ed25519 public key of CI's update signing key (secret UPDATE_SIGNING_KEY; see
+# .github/workflows/gui.yml).
+PUBLIC_KEY_HEX = '2bb80da4e7caccc2524bbe4ccf7a0afb86cd525d7c4fc3600921feeebd78bef9'
 
 try:
     # (written by CI when building the app)
@@ -70,12 +86,10 @@ def latest_release():
             data = json.load(response)
     except urllib.error.HTTPError as err:
         if err.code == 404:
-            raise UpdateError('could not check for updates: no release of the app has '
-                'been published yet'
-            ) from err
-        raise UpdateError(f'could not check for updates: {err}') from err
+            raise UpdateError('no release of the app has been published yet') from err
+        raise UpdateError(str(err)) from err
     except OSError as err:
-        raise UpdateError(f'could not check for updates: {err}') from err
+        raise UpdateError(f'no internet connection? ({err})') from err
 
     return {
         'version': data['tag_name'].lstrip('v'),
@@ -176,17 +190,20 @@ def this_repo():
 def check_app():
     """Returns dict describing an available update of this program, or None if current.
 
-    Keys: 'kind' (as `install_kind`), 'current', 'latest', 'details' (text to show).
+    Keys: 'kind' (as `install_kind`), 'current', 'latest', 'details' (text to show),
+    'source' ('online', or 'usb' for one from `check_usb`).
     """
     kind = install_kind()
     if kind == 'app':
         release = latest_release()
-        if VERSION is not None and (parse_version(release['version']) <=
-            parse_version(VERSION)):
-
+        if not newer(release['version']):
             return None
-        return {'kind': kind, 'current': VERSION, 'latest': release['version'],
-            'details': release['notes'], 'release': release
+        manifest = verify_manifest(_fetch(release['assets'].get(MANIFEST)),
+            _fetch(release['assets'].get(SIGNATURE))
+        )
+        return {'kind': kind, 'source': 'online', 'current': VERSION,
+            'latest': manifest['version'], 'details': manifest.get('notes', ''),
+            'manifest': manifest, 'urls': release['assets']
         }
 
     if kind == 'git':
@@ -194,12 +211,29 @@ def check_app():
         s = git_status(repo)
         if not s['changed']:
             return None
-        return {'kind': kind, 'current': git(repo, 'rev-parse', '--short',
-            'HEAD').strip(), 'latest': s['upstream'], 'details': '\n'.join(s['commits']),
-            'local_changes': s['local_changes'], 'repo': repo
+        return {'kind': kind, 'source': 'online', 'current': git(repo, 'rev-parse',
+            '--short', 'HEAD').strip(), 'latest': s['upstream'],
+            'details': '\n'.join(s['commits']), 'local_changes': s['local_changes'],
+            'repo': repo
         }
 
     return None
+
+
+def newer(version):
+    """Returns whether `version` is newer than this program."""
+    return VERSION is None or parse_version(version) > parse_version(VERSION)
+
+
+def _fetch(url, timeout=TIMEOUT_S):
+    if url is None:
+        raise UpdateError('the latest release is missing its update manifest')
+    request = urllib.request.Request(url, headers={'User-Agent': 'olfactometer-gui'})
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            return response.read()
+    except OSError as err:
+        raise UpdateError(f'download failed: {err}') from err
 
 
 def _download(url, dest):
@@ -213,8 +247,47 @@ def _download(url, dest):
         raise UpdateError(f'download failed: {err}') from err
 
 
+def verify_manifest(manifest_bytes, signature, public_key=None):
+    """Returns the manifest (dict), if `signature` shows CI made it.
+
+    The manifest lists a release's 'version', 'commit', 'notes' and 'files' (name ->
+    {'sha256', 'size'}), so files from anywhere (e.g. a USB drive) can be checked.
+    Raises UpdateError if not valid.
+    """
+    if public_key is None:
+        public_key = bytes.fromhex(PUBLIC_KEY_HEX)
+    if not ed25519.verify(public_key, manifest_bytes, signature):
+        raise UpdateError('the update is not signed by olfactometer CI (corrupted or '
+            'altered?), so it will not be installed'
+        )
+    return json.loads(manifest_bytes.decode('utf-8'))
+
+
+def sha256(path):
+    h = hashlib.sha256()
+    with open(path, 'rb') as f:
+        for chunk in iter(lambda: f.read(1 << 20), b''):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def platform_asset():
+    return WINDOWS_ASSET if sys.platform == 'win32' else LINUX_ASSET
+
+
+def _check_file(path, manifest):
+    name = os.path.basename(path)
+    expected = manifest['files'].get(name, {}).get('sha256')
+    if expected is None:
+        raise UpdateError(f'{name} is not in the update manifest')
+    if sha256(path) != expected:
+        raise UpdateError(f'{name} does not match the update manifest (corrupted or '
+            'incompletely copied?)'
+        )
+
+
 def update_app(update):
-    """Installs the update `check_app` returned.
+    """Installs the update `check_app` or `check_usb` returned.
 
     Returns whether the program must now exit (for the Windows installer to replace
     it). Otherwise, it should be restarted to use the update.
@@ -233,32 +306,165 @@ def update_app(update):
             raise UpdateError(f'pip install failed: {result.stderr[-2000:]}')
         return False
 
-    assets = update['release']['assets']
+    asset = platform_asset()
     tmp = tempfile.mkdtemp(prefix='olfactometer-update-')
+    local = join(tmp, asset)
+    # (copied from a USB drive too, so it can be removed while installing)
+    if update['source'] == 'usb':
+        src = join(update['dir'], asset)
+        if not os.path.exists(src):
+            raise UpdateError(f'no {asset} in {update["dir"]}')
+        shutil.copyfile(src, local)
+    else:
+        if asset not in update['urls']:
+            raise UpdateError(f'no {asset} in release {update["latest"]}')
+        _download(update['urls'][asset], local)
+    _check_file(local, update['manifest'])
 
     if sys.platform == 'win32':
-        if WINDOWS_ASSET not in assets:
-            raise UpdateError(f'no {WINDOWS_ASSET} in release {update["latest"]}')
-        installer = join(tmp, WINDOWS_ASSET)
-        _download(assets[WINDOWS_ASSET], installer)
-        # (the installer closes this program, if still open, and offers to reopen it)
-        subprocess.Popen([installer, '/SILENT', '/CLOSEAPPLICATIONS'],
-            close_fds=True
-        )
+        # (the installer closes this program, if still open, and reopens it)
+        subprocess.Popen([local, '/SILENT', '/CLOSEAPPLICATIONS'], close_fds=True)
         return True
 
-    if LINUX_ASSET not in assets:
-        raise UpdateError(f'no {LINUX_ASSET} in release {update["latest"]}')
-    archive = join(tmp, LINUX_ASSET)
-    _download(assets[LINUX_ASSET], archive)
-    with tarfile.open(archive) as tar:
-        tar.extractall(tmp, filter='data')
+    with tarfile.open(local) as tar:
+        if hasattr(tarfile, 'data_filter'):
+            tar.extractall(tmp, filter='data')
+        else:
+            tar.extractall(tmp)
     result = subprocess.run(['bash', join(tmp, 'install.sh')], capture_output=True,
         text=True, stdin=subprocess.DEVNULL
     )
     if result.returncode != 0:
         raise UpdateError(f'install failed: {result.stdout[-1000:]}{result.stderr[-1000:]}')
     return False
+
+
+# USB drives -------------------------------------------------------------------------
+
+def drive_roots():
+    """Returns list of mounted drives (other than the system drive) that may hold an
+    update, e.g. USB drives.
+    """
+    if sys.platform == 'win32':
+        import ctypes
+        kernel32 = ctypes.windll.kernel32
+        # (no "no disk in drive" dialogs, e.g. for empty card readers)
+        kernel32.SetErrorMode(0x0001 | 0x8000)
+        system = os.environ.get('SystemDrive', 'C:').upper()
+        mask = kernel32.GetLogicalDrives()
+        roots = []
+        for i in range(26):
+            letter = chr(ord('A') + i)
+            if not mask & (1 << i) or letter in 'AB' or f'{letter}:' == system:
+                continue
+            root = f'{letter}:\\'
+            # (2: removable, 3: fixed, e.g. USB hard drives. Not network drives or CDs,
+            # which can be slow)
+            if kernel32.GetDriveTypeW(root) in (2, 3):
+                roots.append(root)
+        return roots
+
+    roots = []
+    user = os.environ.get('USER', '')
+    for parent in (f'/media/{user}', f'/run/media/{user}', '/media', '/mnt'):
+        if isdir(parent):
+            roots.extend(join(parent, d) for d in sorted(os.listdir(parent)))
+    return [r for r in roots if isdir(r)]
+
+
+def find_update_dirs(roots=None):
+    """Returns list of `USB_DIR_NAME` folders at the top of each drive in `roots`
+    (default: `drive_roots()`).
+    """
+    if roots is None:
+        roots = drive_roots()
+    found = []
+    for root in roots:
+        d = join(root, USB_DIR_NAME)
+        try:
+            if isdir(d):
+                found.append(d)
+        except OSError:
+            pass
+    return found
+
+
+def read_update_dir(d):
+    """Returns the verified manifest of update folder `d`. Raises UpdateError."""
+    try:
+        with open(join(d, MANIFEST), 'rb') as f:
+            manifest_bytes = f.read()
+        with open(join(d, SIGNATURE), 'rb') as f:
+            signature = f.read()
+    except OSError as err:
+        raise UpdateError(f'{d} has no valid update: {err}') from err
+    return verify_manifest(manifest_bytes, signature)
+
+
+def check_usb(dirs):
+    """Returns (update, errors) for the update folders `dirs` (see `find_update_dirs`).
+
+    `update` is as `check_app` returns (with 'dir'), for the newest version of this
+    program that is newer than this one and has a file for this platform, or None.
+    `errors` lists problems with folders (e.g. invalid signatures).
+    """
+    best, errors = None, []
+    if install_kind() != 'app':
+        return None, errors
+
+    for d in dirs:
+        try:
+            manifest = read_update_dir(d)
+        except UpdateError as err:
+            errors.append(str(err))
+            continue
+        if not newer(manifest['version']):
+            continue
+        if not os.path.exists(join(d, platform_asset())):
+            continue
+        if best is None or (parse_version(manifest['version']) >
+            parse_version(best['latest'])):
+
+            best = {'kind': 'app', 'source': 'usb', 'dir': d, 'current': VERSION,
+                'latest': manifest['version'], 'details': manifest.get('notes', ''),
+                'manifest': manifest
+            }
+    return best, errors
+
+
+def save_update(dest_root, hardware_dir=None, include_linux=False):
+    """Downloads the latest release into an update folder under `dest_root` (e.g. a USB
+    drive), for `check_usb` on computers without internet.
+
+    Args:
+        dest_root: folder (e.g. a drive) to make the update folder in.
+        hardware_dir: if passed, its hardware configs (*.yaml / *.yml), and a git
+            bundle of its repository (if in one), are saved too.
+        include_linux: whether to also save the Linux app.
+
+    Returns path to the update folder.
+    """
+    release = latest_release()
+    manifest_bytes = _fetch(release['assets'].get(MANIFEST))
+    signature = _fetch(release['assets'].get(SIGNATURE))
+    manifest = verify_manifest(manifest_bytes, signature)
+
+    d = join(dest_root, USB_DIR_NAME)
+    os.makedirs(d, exist_ok=True)
+    names = [WINDOWS_ASSET] + ([LINUX_ASSET] if include_linux else [])
+    for name in names:
+        part = join(d, name + '.part')
+        _download(release['assets'][name], part)
+        os.replace(part, join(d, name))
+        _check_file(join(d, name), manifest)
+    # (last, so an incomplete folder is not offered as an update)
+    for name, data in ((SIGNATURE, signature), (MANIFEST, manifest_bytes)):
+        with open(join(d, name), 'wb') as f:
+            f.write(data)
+
+    if hardware_dir is not None:
+        save_hardware(hardware_dir, d)
+    return d
 
 
 # Hardware config --------------------------------------------------------------------
@@ -298,6 +504,134 @@ def check_hardware(path):
     elif info['repo'] is not None:
         try:
             info.update(git_status(info['repo'], path))
+            info['source'] = 'git'
         except UpdateError as err:
             info['error'] = str(err)
     return info
+
+
+def _hardware_files(d):
+    return sorted(f for f in os.listdir(d) if f.lower().endswith(('.yaml', '.yml')))
+
+
+def save_hardware(hardware_dir, update_dir):
+    """Saves hardware configs from `hardware_dir` to an update folder (see
+    `save_update`): the files, and a git bundle of their repository, if in one.
+    """
+    dest = join(update_dir, USB_HARDWARE_DIR)
+    if isdir(dest):
+        for f in os.listdir(dest):
+            if f.lower().endswith(('.yaml', '.yml', '.bundle')):
+                os.remove(join(dest, f))
+    os.makedirs(dest, exist_ok=True)
+
+    for f in _hardware_files(hardware_dir):
+        shutil.copyfile(join(hardware_dir, f), join(dest, f))
+
+    repo = git_root(hardware_dir)
+    if repo is not None:
+        bundle = join(dest, os.path.basename(repo.rstrip('/\\')) + '.bundle')
+        git(repo, 'bundle', 'create', bundle, 'HEAD', timeout=300)
+
+
+USB_REF = 'refs/olfactometer/usb'
+
+
+def _bundle_update(path, repo, bundle):
+    """Returns info (as `check_usb_hardware`) for updating `path` from git `bundle`,
+    None if it has nothing newer for it, or False if it can't be used (e.g. history
+    unrelated to `repo`, or diverged from it).
+    """
+    try:
+        git(repo, 'fetch', '--quiet', '--no-tags', bundle, f'+HEAD:{USB_REF}',
+            timeout=120
+        )
+    except UpdateError:
+        return False
+
+    def is_ancestor(a, b):
+        return subprocess.run(['git', '-C', repo, 'merge-base', '--is-ancestor', a, b],
+            capture_output=True, **_no_window()
+        ).returncode == 0
+
+    if not is_ancestor('HEAD', USB_REF):
+        # (this computer's copy is the same or newer, or they diverged)
+        return None if is_ancestor(USB_REF, 'HEAD') else False
+
+    rel = relpath(path, repo)
+    commits = git(repo, 'log', '--oneline', f'HEAD..{USB_REF}', '--', rel).splitlines()
+    if not commits:
+        return None
+    return {
+        'source': 'bundle', 'upstream': f'the USB drive ({bundle})',
+        'behind': int(git(repo, 'rev-list', '--count', f'HEAD..{USB_REF}').strip()),
+        'commits': commits, 'diff': git(repo, 'diff', 'HEAD', USB_REF, '--', rel),
+        'local_changes': git(repo, 'status', '--porcelain', '--untracked-files=no',
+            '--', rel).strip(),
+    }
+
+
+def check_usb_hardware(path, dirs):
+    """Returns info about an update of hardware config `path` from update folders
+    `dirs` (see `find_update_dirs`), or None if they have none for it.
+
+    The info has the keys of `check_hardware`'s for an update ('path', 'source',
+    'repo', 'upstream', 'commits', 'diff', 'local_changes', 'behind'), with 'source'
+    'bundle' (fast-forward its git repository from a bundle) or 'file' (copy the file
+    with the same name over it).
+    """
+    name = os.path.basename(path)
+    repo = git_root(path) if shutil.which('git') else None
+    for d in dirs:
+        hw = join(d, USB_HARDWARE_DIR)
+        if not isdir(hw):
+            continue
+
+        if repo is not None:
+            for b in sorted(f for f in os.listdir(hw) if f.endswith('.bundle')):
+                info = _bundle_update(path, repo, join(hw, b))
+                if info is None:
+                    return None
+                if info:
+                    info.update({'path': path, 'repo': repo, 'changed': True})
+                    return info
+
+        usb_file = join(hw, name)
+        if not os.path.exists(usb_file):
+            continue
+        with open(path, 'r', encoding='utf-8', errors='replace') as f:
+            old = f.read()
+        with open(usb_file, 'r', encoding='utf-8', errors='replace') as f:
+            new = f.read()
+        if old == new:
+            return None
+        diff = ''.join(difflib.unified_diff(old.splitlines(True), new.splitlines(True),
+            fromfile=path, tofile=usb_file
+        ))
+        return {'path': path, 'source': 'file', 'repo': repo, 'changed': True,
+            'upstream': f'the USB drive ({usb_file})', 'usb_file': usb_file,
+            'commits': [], 'diff': diff, 'local_changes': '', 'behind': 0,
+        }
+    return None
+
+
+def apply_hardware_update(info):
+    """Applies an update `check_hardware` or `check_usb_hardware` found (after the
+    user approved it).
+
+    Returns path of a backup of the old file, if one was made (when copying a file).
+    """
+    source = info.get('source', 'git')
+    if source == 'git':
+        git_update(info['repo'])
+    elif source == 'bundle':
+        git(info['repo'], 'merge', '--ff-only', USB_REF, timeout=120)
+    elif source == 'file':
+        path = info['path']
+        backup = f'{path}.{time.strftime("%Y%m%d-%H%M%S")}.bak'
+        shutil.copyfile(path, backup)
+        shutil.copyfile(info['usb_file'], path)
+        return backup
+    else:
+        raise ValueError(f'unknown source {source}')
+    return None
