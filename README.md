@@ -133,6 +133,45 @@ flow_controllers_port: /dev/serial/by-id/usb-FTDI_Quad_RS232-HS_OLF0001-if02-por
 (or e.g. `COM7` on Windows). `safe_usb_ids_to_check_for_mfcs` is then not needed.
 
 
+### Odor delay
+
+Odor reaches the animal some time after its valve opens. If the hardware config describes
+the tubing, `olf` saves an estimate of this delay in each config it generates, under
+`odor_delay` (`total_s` is the seconds from the start of a pulse to odor at the animal):
+```
+odor_delay:
+  # s from the valve's command to flow in the odor line (default: 0)
+  fixed_s: 0.02
+  # mL from a vial to the carrier stream
+  odor_line_volume_ml: 0.451
+  # mL of carrier stream from where the odor joins it to the animal. Either one value...
+  carrier_volume_ml: 8.47
+  # ...or one per set of cassettes, where sets join the carrier at different places
+  #carrier_volume_ml_by_cassette_set: {1: 13.03, 2: 9.61, 3: 11.89, 4: 8.47, 5: 10.75}
+  # mL/min through one open odor line, where orifices fix it whatever the flow
+  # controllers are set to. Leave out to use the config's odor_flow_ml_per_min
+  odor_line_flow_ml_per_min: 200
+  # mL/min at the animal, used only if the config has no total_flow_ml_per_min
+  total_flow_ml_per_min: 2000
+```
+The estimate is `fixed_s + odor line volume / odor line flow + carrier volume / total
+flow`, the mean time air takes (plug flow). The parts are saved too. With laminar flow,
+the first odor can arrive after as little as half the carrier time.
+
+With volumes by set, say which set is in use with `olf --cassette-set N`, or
+`cassette_set: N` in the config. Without either, the estimate is saved for every set. A
+config generated earlier is refused if `--cassette-set` names another set than the one
+it was made for.
+
+Not covered:
+- CO2 from `co2_pin`, which has its own valve and tube.
+- Several valves open on one manifold without orifices. They share the odor flow, so
+  each line is slower than estimated. `air_mix` (one line per manifold) is fine.
+- Configs not made by a generator, which get no estimate.
+- The end of a pulse, which is only roughly one delay after the valve shuts, as the line
+  keeps flowing while its pressure falls.
+
+
 ### Supported microcontrollers
 
 Anything with an AVR microprocessor that is compatible with the Arduino IDE

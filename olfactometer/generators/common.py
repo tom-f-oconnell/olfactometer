@@ -4,7 +4,7 @@ Utility functions shared by one or more config generators.
 
 from typing import Dict, Optional, Tuple, List
 
-from olfactometer import validation, pressure
+from olfactometer import validation, pressure, delay
 from olfactometer.olf import ConfigDict
 
 
@@ -103,7 +103,7 @@ _rec = 'recording_indicator_pin'
 # preprocessed.
 hardware_specific_keys = (
     single_manifold_specific_keys + two_manifold_specific_keys + [_top, _rec] +
-    [pressure.sensor_pin_key, pressure.sensor_max_psi_key]
+    [pressure.sensor_pin_key, pressure.sensor_max_psi_key, delay.odor_delay_key]
 )
 
 # TODO move to validation.py?
@@ -340,6 +340,9 @@ def validate_hardware_dict(hardware_dict, allow_unknown_keys=True):
         'overlap between valve pins (including those for balances) and non-'
         'valve pins'
     )
+
+    if delay.odor_delay_key in hardware_dict:
+        delay.validate_hardware_section(hardware_dict[delay.odor_delay_key])
 
     if not allow_unknown_keys:
         unknown_keys = set(hardware_dict.keys()) - set(hardware_specific_keys)

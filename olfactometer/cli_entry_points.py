@@ -34,6 +34,12 @@ def main_cli(config_path=None):
         'disconnected. by default, this is checked using the pressure sensor, or one '
         'reading from each odor flow controller per trial.'
     )
+    parser.add_argument('--cassette-set', type=int, metavar='N',
+        help='set of cassettes in use (must agree with any cassette_set: in config). '
+        'for the odor delay estimate saved in generated configs, on rigs whose hardware '
+        'config has delays by set. a config generated earlier is refused if it was made '
+        'for another set.'
+    )
     parser.add_argument('--pressure-trace', action='store_true', dest='trace_pressure',
         help='saves pressure every ms, from the sensor on the Arduino, to a CSV in the '
         'current directory. also prints how much it changed while valves were open.'

@@ -20,7 +20,7 @@ import yaml
 from google.protobuf.internal.encoder import _VarintBytes
 from readchar import readkey, key
 
-from olfactometer import config_io, util, upload, validation, flow, pressure
+from olfactometer import config_io, util, upload, validation, flow, pressure, delay
 from olfactometer.generators import common, basic, pair_concentration_grid
 from olfactometer import IN_DOCKER, _DEBUG
 
@@ -215,7 +215,8 @@ def write_message(ser, msg, verbose=False, use_message_nums=True,
 # TODO rename to preprocess_config_if_need or something
 # TODO create accurate type hint for `config` (it can be more than just ConfigDict...)
 # TODO doc possible return types
-def check_need_to_preprocess_config(config, hardware_config=None, verbose=False):
+def check_need_to_preprocess_config(config, hardware_config=None, cassette_set=None,
+    verbose=False):
     # TODO update doc to indicate directory case if i'm going to support that
     """Returns input or new pre-processed config, if input requests it.
 
@@ -225,6 +226,9 @@ def check_need_to_preprocess_config(config, hardware_config=None, verbose=False)
     directly to control a stimulus program.
 
     See `load_hardware_config` for meaning of `hardware_config` argument.
+
+    `cassette_set` is the set of cassettes in use, for the odor delay estimate (see
+    `delay.add_odor_delay`), on rigs whose hardware config has delays by set.
     """
     # We need to save the generated YAML in this case, because otherwise we
     # would lose metadata crucial for analyzing corresponding data, and I
@@ -382,6 +386,10 @@ def check_need_to_preprocess_config(config, hardware_config=None, verbose=False)
         flow.handle_flow_control_requirement(generator_yaml_dict, err,
             'Flow controller configuration will not be in generated YAML!'
         )
+
+    generated_config = delay.add_odor_delay(generator_yaml_dict, hardware_yaml_dict,
+        generated_config, cassette_set=cassette_set
+    )
 
     # TODO delete? why would i want this? or do i use it [/ might i want to] for some
     # CLI stuff that isn't actually for a real experiment? comment explaining that here
@@ -955,12 +963,15 @@ def run(config, port=None, fqbn=None, do_upload=False, timeout_s=2.0,
 # TODO maybe add a flag like verbose but just for this fn?
 # TODO maybe this should also call load and yield (all_required_data, config_dict)
 # (to avoid duplicating logic testing what type config is and branching on that)
-def config_iter(config, hardware_config=None, _skip_config_preprocess_check=False,
-    verbose=False):
+def config_iter(config, hardware_config=None, cassette_set=None,
+    _skip_config_preprocess_check=False, verbose=False):
     """Generates a sequences of config (str | dict), each as `run` input
 
     config (str|dict|None): str can be a path to a config file or a directory containing
         a sequence of them (must be numbered following convention)
+
+    cassette_set (int|None): set of cassettes in use. Used for the odor delay estimate
+        of generated configs, and checked against the set any config was generated for.
     """
     if IN_DOCKER and config is not None:
         # TODO reword to be inclusive of directory case?
@@ -991,7 +1002,8 @@ def config_iter(config, hardware_config=None, _skip_config_preprocess_check=Fals
         # TODO TODO fix so config==None (->stdin input) (used in docker case) works with
         # this too.
         config = check_need_to_preprocess_config(config,
-            hardware_config=hardware_config, verbose=verbose
+            hardware_config=hardware_config, cassette_set=cassette_set,
+            verbose=verbose
         )
 
     # TODO maybe refactor so that run no longer takes None for config (-> using
@@ -999,6 +1011,12 @@ def config_iter(config, hardware_config=None, _skip_config_preprocess_check=Fals
     # easier to compose with other functions...
     if config is None or type(config) is dict or (
         type(config) is str and isfile(config)):
+
+        if cassette_set is not None and config is not None:
+            config_dict = config if type(config) is dict else config_io.load(config)[1]
+            delay.check_cassette_set(config_dict, cassette_set,
+                name=config if type(config) is str else None
+            )
 
         yield config
 
@@ -1042,6 +1060,13 @@ def config_iter(config, hardware_config=None, _skip_config_preprocess_check=Fals
             print(all_configs_pins2odors_delim)
             print()
 
+        # All checked before any run, in case a later one was made for another set.
+        if cassette_set is not None:
+            for config_file in config_files:
+                delay.check_cassette_set(config_io.load(config_file)[1], cassette_set,
+                    name=config_file
+                )
+
         for i, config_file in enumerate(config_files):
             # TODO maybe (in addition to some abstractions / standards for
             # formatting odors in trials (rather than pins)) also have some
@@ -1068,12 +1093,14 @@ def config_iter(config, hardware_config=None, _skip_config_preprocess_check=Fals
 # (and accept index to start from a particular file within? idk... try to support
 # olf-retry/similar that way too? to restart a sequence from the file that was
 # interrupted?)
-def main(config, hardware_config=None, _skip_config_preprocess_check=False,
-    verbose=False, **kwargs):
+def main(config, hardware_config=None, cassette_set=None,
+    _skip_config_preprocess_check=False, verbose=False, **kwargs):
     """Runs one or several configuration inputs on the olfactometer.
 
     config (str|dict|None): str can be a path to a config file or a directory containing
         a sequence of them (must be numbered following convention)
+
+    cassette_set (int|None): see `config_iter`
     """
 
     # TODO add arg for excluding pins (e.g. for running basic.py configured w/
@@ -1088,7 +1115,7 @@ def main(config, hardware_config=None, _skip_config_preprocess_check=False,
     first_run = True
 
     for single_run_config in config_iter(config, hardware_config=hardware_config,
-        verbose=verbose, _skip_config_preprocess_check=False):
+        cassette_set=cassette_set, verbose=verbose, _skip_config_preprocess_check=False):
 
         run(single_run_config, _first_run=first_run, verbose=verbose, **kwargs)
 
