@@ -236,8 +236,7 @@ Do not follow these instructions unless the Docker method above is not possible
 for you for some reason. You must verify that things are working as you intend.
 
 #### Dependencies
-- `python3.6+`
-- `protoc>=3.0.0`
+- `python3.8+`
 - `arduino-cli>=0.32.2`
 - A recent version of `pip` (`20.2.2` definitely works, `9.0.1` does not)
 
@@ -269,7 +268,7 @@ pip install .
 ##### Windows
 <details><summary>Windows specific installation instructions (click to expand)</summary>
 
-1. Make sure that `python>=3.6` and `git` are installed. Git bash can be used for
+1. Make sure that `python>=3.8` and `git` are installed. Git bash can be used for
    most / all of the commands below, or the Windows command prompt if you'd rather 
    / if Git bash has issues.
 
@@ -307,17 +306,11 @@ pip install .
     You may need to answer a GUI prompt for administrator privileges for the
     second step above.
 
-7. Download the latest `protoc-<x.y.z>-win64.zip` from [this 
-   link](https://github.com/protocolbuffers/protobuf/releases). Repeat steps 4
-   and 5 for this ZIP file, though copy the contents of the ZIP file to
-   `C:\Program Files\protoc` and only add `C:\Program Files\protoc\bin` to
-   `Path`.
-
-8. `cd` to the `olfactometer` directory and (making sure that `python` is
+7. `cd` to the `olfactometer` directory and (making sure that `python` is
    running the version of python you expect) run:
    `python -m pip install .`
 
-9. Find where the `pip` command in step 8 created the `olf` executable, and add
+8. Find where the `pip` command in step 7 created the `olf` executable, and add
    this to `Path` as well. For me, the path I needed to add was the path in the
    `Location` row of `python -m pip show olfactometer` output with `\Python38\Scripts`
    appended to the end:
@@ -333,7 +326,7 @@ pip install .
    
    ...and look around the directory that is output.
 
-10. If you plan to run `olf` from Git bash, rather than the Windows command prompt,
+9. If you plan to run `olf` from Git bash, rather than the Windows command prompt,
     then you should edit `~/.bashrc` to add the line:
 
     ```

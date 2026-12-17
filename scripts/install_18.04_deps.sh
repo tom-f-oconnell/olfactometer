@@ -4,7 +4,6 @@
 # (w/ some automated test that actually checks pip install after this, ideally)
 
 sudo apt update
-sudo apt install protobuf-compiler -y
 
 # TODO how to check we are at the git root?
 # TODO get this script path and cd up a level, relative to it?

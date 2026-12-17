@@ -2,10 +2,11 @@
 Validation, primarily of config and hardware state.
 """
 
+from collections.abc import MutableSequence
 from os.path import join
 import warnings
 
-from google.protobuf import pyext
+from google.protobuf import unknown_fields
 
 from olfactometer import THIS_PACKAGE_DIR, _DEBUG, pressure
 from olfactometer.flow import flow_setpoints_sequence_key
@@ -160,31 +161,13 @@ _name2validate_fn = {
     'PinSequence': validate_pin_sequence,
     'PinGroup': validate_pin_group
 }
-# TODO try to find a means of referencing these types that works in both the
-# ubuntu / windows deployments. maybe the second syntax would work in both
-# cases? test on ubuntu.
-try:
-    # What I had been using in the previously tested Ubuntu deployed versions.
-    msg = pyext._message
-    repeated_composite_container = msg.RepeatedCompositeContainer
-    repeated_scalar_container = msg.RepeatedScalarContainer
-
-# AttributeError: module 'google.protobuf.pyext' has no attribute '_message'
-except AttributeError:
-    from google.protobuf.internal import containers
-    repeated_composite_container = containers.RepeatedCompositeFieldContainer
-    repeated_scalar_container = containers.RepeatedScalarFieldContainer
 
 def validate_protobuf(msg, warn=True, _first_call=True):
     """Raises ValueError if msg validation fails.
     """
-    if isinstance(msg, repeated_composite_container):
-        for value in msg:
-            validate_protobuf(value, warn=warn, _first_call=False)
-        return
-    elif isinstance(msg, repeated_scalar_container):
-        # Only iterating over and validating these elements to try to catch any
-        # base-case types that I wasn't accounting for.
+    # Repeated fields (of messages or scalars). Also iterating over scalars, to try to
+    # catch any base-case types that I wasn't accounting for.
+    if isinstance(msg, MutableSequence):
         for value in msg:
             validate_protobuf(value, warn=warn, _first_call=False)
         return
@@ -203,7 +186,7 @@ def validate_protobuf(msg, warn=True, _first_call=True):
         elif msg.FindInitializationErrors() != []:
             raise ValueError()
 
-        elif len(msg.UnknownFields()) != 0:
+        elif len(unknown_fields.UnknownFieldSet(msg)) != 0:
             raise ValueError()
 
     except AttributeError:

@@ -8,6 +8,7 @@ Otherwise, the first run after a change to olf.proto would use the old definitio
 
 from os.path import abspath, join, realpath, split
 import subprocess
+import sys
 
 
 THIS_PACKAGE_DIR = split(abspath(realpath(__file__)))[0]
@@ -25,8 +26,10 @@ def generate_protobuf_outputs():
     # definitions generated via nanopb?
     proto_file = join(THIS_PACKAGE_DIR, 'olf.proto')
     proto_path, _ = split(proto_file)
-    p = subprocess.Popen(['protoc', f'--python_out={THIS_PACKAGE_DIR}',
-        f'--proto_path={proto_path}', proto_file
+    # Using the protoc from grpcio-tools, rather than any installed on the system, so
+    # that the generated code matches the installed protobuf version.
+    p = subprocess.Popen([sys.executable, '-m', 'grpc_tools.protoc',
+        f'--python_out={THIS_PACKAGE_DIR}', f'--proto_path={proto_path}', proto_file
     ])
     p.communicate()
     failure = bool(p.returncode)

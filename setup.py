@@ -11,13 +11,9 @@ setup(
         # below...)
         # TODO delete if unused (same w/ nanopb submodule)
         #
-        # <=3.20 constraint was added when troubleshooting install on Sam's desktop
-        # (22.04, in a python 3.10 venv), which initially had what seemed like it might
-        # be a circular dependency error importing olf_pb2 (generated), but eventually
-        # another error was solved by this, and the former error did not return.
-        # May reappear in fresh installs, and a genuine fix may be unrelated.
-        # Issue may/may-not only be reproducible in python 3.10
-        'protobuf<=3.20',
+        # >=5.29.6 for security fixes. Python code is generated w/ the protoc in
+        # grpcio-tools, so it matches this version.
+        'protobuf>=5.29.6',
         'grpcio-tools',
 
         'pyserial',
@@ -38,10 +34,9 @@ setup(
         # See note in package_data section below about trying to install
         # generator that comes with the nanopb submodule we have.
         # TL;DR using this package for simplicity.
-        # NOTE: I had some issues w/ 0.4.5.post1 and installing this version
-        # specifically fixed it (command some of my upload machinery expects is absent
-        # here)
-        'nanopb==0.4.4',
+        # Must match the version of the nanopb submodule (the C library the firmware is
+        # built with). 0.4.5.post1 lacked the nanopb_generator command upload.py uses.
+        'nanopb==0.4.9.3',
 
         # Using the version from my fork, so that I can specify read timeout in
         # FlowMeter constructor.
