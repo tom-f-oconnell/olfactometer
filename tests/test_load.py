@@ -9,6 +9,7 @@ import json
 
 from google.protobuf import json_format
 from inflection import underscore
+import pytest
 import yaml
 
 from olfactometer import load, olf_pb2
@@ -61,3 +62,15 @@ def test_write_timestamped_config(tmp_path, monkeypatch):
     copies = [p for p in out_dir.iterdir() if p.is_file()]
     assert len(copies) == 1 and copies[0].name.endswith('_generator_input.yaml')
     assert copies[0].read_text() == 'generator: basic\n'
+
+
+def test_hardware_config_by_prefix(tmp_path, monkeypatch):
+    from olfactometer import config_io
+
+    (tmp_path / 'rig.yaml').write_text('balance_pin: 2\navailable_valve_pins: [3]\n')
+    monkeypatch.setenv(config_io.HARDWARE_DIR_ENVVAR, str(tmp_path))
+    monkeypatch.setenv(config_io.DEFAULT_HARDWARE_ENVVAR, 'rig')
+    assert config_io.hardware_config_path() == str(tmp_path / 'rig.yaml')
+    assert config_io.load_hardware_config()['balance_pin'] == 2
+    with pytest.raises(IOError, match='prefixes of files'):
+        config_io.hardware_config_path('other')

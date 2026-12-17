@@ -4,6 +4,7 @@ from setuptools import setup, find_packages
 
 setup(
     name='olfactometer',
+    version='0.1.0',
     packages=find_packages(),
     install_requires=[
         # For nanopb (does it not refer to them though? this might have just been when I
@@ -70,6 +71,10 @@ setup(
             'olf-generators=olfactometer:list_generators_cli',
             'olf-version-str=olfactometer:version_str',
         ],
+        # (no console window on Windows)
+        'gui_scripts': [
+            'olf-gui=olfactometer.gui:main',
+        ],
     },
     package_data={
         'olfactometer': [
@@ -78,6 +83,7 @@ setup(
             'firmware/olfactometer/*',
             # Built by CI (.github/workflows/firmware.yml)
             'firmware/prebuilt/*.hex',
+            'gui_assets/*',
 
             # nanopb doesn't seem to include a full fledged protoc generator, so
             # we still need that non-Python dependency.

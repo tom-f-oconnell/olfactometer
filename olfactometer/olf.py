@@ -22,7 +22,7 @@ import yaml
 from readchar import readkey, key
 
 from olfactometer import (config_io, util, upload, validation, flow, pressure, delay,
-    stk500v2
+    stk500v2, status
 )
 from olfactometer import generators
 from olfactometer.generators import common
@@ -548,7 +548,22 @@ def run(config, port=None, fqbn=None, do_upload=False, timeout_s=2.0,
     if printed:
         print()
 
-    if pause_before_start:
+    pins2odors_for_status = util.get_pins2odors(config_dict)
+    status.emit('run', config=config if type(config) is str else None,
+        n_trials=len(all_required_data.pin_sequence.pin_groups),
+        expected_s=expected_duration_s,
+        follow_hardware_timing=all_required_data.settings.follow_hardware_timing,
+        pins2odors=None if pins2odors_for_status is None else [
+            [p, util.format_odor(o)] for p, o in pins2odors_for_status.items()
+        ]
+    )
+
+    if pause_before_start and status.ENABLED:
+        print('Waiting for Start')
+        status.emit('waiting')
+        status.wait_for_start(on_copy=config_path_to_clipboard)
+
+    elif pause_before_start:
 
         msg = "Press Enter to start"
         # (the only condition in which it even would be copied to clipboard)
@@ -663,6 +678,7 @@ def run(config, port=None, fqbn=None, do_upload=False, timeout_s=2.0,
             )
 
         start_time_s = time.time()
+        status.emit('started')
 
         readline_times = []
         partial_line = b''
@@ -700,12 +716,18 @@ def run(config, port=None, fqbn=None, do_upload=False, timeout_s=2.0,
                         pins_str = (f" (pins {','.join(str(p) for p in trial_pins)})"
                             if verbose else ''
                         )
-                        print(f'trial: {trial_idx + 1}/{n_trials}, '
-                            f"odor{'' if n_odors == 1 else 's'}:",
-                            util.format_mixture_pins(pins2odors, trial_pins,
-                                show_abbrevs=False
-                            ) + pins_str
+                        odors_str = util.format_mixture_pins(pins2odors, trial_pins,
+                            show_abbrevs=False
                         )
+                        print(f'trial: {trial_idx + 1}/{n_trials}, '
+                            f"odor{'' if n_odors == 1 else 's'}:", odors_str + pins_str
+                        )
+                    else:
+                        odors_str = None
+
+                    status.emit('trial', index=trial_idx, n_trials=n_trials,
+                        pins=list(trial_pins), odors=odors_str
+                    )
 
                     # for the most part, this seemed to get printed some
                     # *roughly* 0.1-0.5s after the old print passed through from
@@ -776,6 +798,7 @@ def run(config, port=None, fqbn=None, do_upload=False, timeout_s=2.0,
 
                     if line.strip() == 'Finished':
                         finish_time_s = time.time()
+                        status.emit('finished')
                         break
 
                 # Docs say decoding errors will be a ValueError or a subclass.
@@ -921,6 +944,7 @@ def config_iter(config, hardware_config=None, cassette_set=None,
 
         for i, config_file in enumerate(config_files):
             print(f'Config file: {config_file} ({i+1}/{len(config_files)})')
+            status.emit('sequence', index=i, n=len(config_files), config=config_file)
 
             yield config_file
 

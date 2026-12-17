@@ -49,13 +49,8 @@ def list_hardware_configs():
     }
 
 
-def load_hardware_config(hardware_config=None):
-    """Returns dict loaded from YAML hardware config.
-
-    Args:
-    hardware_config (optional str): (default=`None`) path to YAML config file,
-        or prefix of one of the YAML files under `HARDWARE_DIR_ENVVAR`.
-        If `None`, will try `HARDWARE_DIR_ENVVAR` and `DEFAULT_HARDWARE_ENVVAR`.
+def hardware_config_path(hardware_config=None):
+    """Returns path to the hardware config, as `load_hardware_config` finds it.
 
     Raises `IOError` if some required file / directory is not found.
     """
@@ -80,12 +75,12 @@ def load_hardware_config(hardware_config=None):
                 'use a prefix'
             )
 
-        _hardware_config_path = None
+        _path = None
         hardware_config_prefixes = []
         for f in glob.glob(join(hardware_config_dir, '*')):
             n = split(f)[1]
             if n == h:
-                _hardware_config_path = f
+                _path = f
                 break
 
             # Using prefix is only allowed if `hardware_config_dir` is specified
@@ -97,26 +92,26 @@ def load_hardware_config(hardware_config=None):
             # Currently not checking if ext is in {'.yaml', '.yml', '.json'} / similar.
             hardware_config_prefixes.append(prefix)
             if prefix == h:
-                _hardware_config_path = f
+                _path = f
                 break
 
-        if _hardware_config_path is None:
+        if _path is None:
             raise IOError(f'{err_prefix} is neither a fullpath to a file, nor a file/'
                 f'prefix directly under {HARDWARE_DIR_ENVVAR}={hardware_config_dir}\n'
                 'prefixes of files under this directory:\n'
                 f'{pformat(hardware_config_prefixes)}'
             )
 
-        return _hardware_config_path
+        return _path
 
     if hardware_config is not None:
-        hardware_config_path = find_hardware_config(hardware_config,
+        path = find_hardware_config(hardware_config,
             f'hardware_config={hardware_config} was passed, but it'
         )
     else:
         default_hardware = os.environ.get(DEFAULT_HARDWARE_ENVVAR)
         if default_hardware is not None:
-            hardware_config_path = find_hardware_config(default_hardware,
+            path = find_hardware_config(default_hardware,
                 f'{DEFAULT_HARDWARE_ENVVAR}={default_hardware}'
             )
         else:
@@ -125,8 +120,23 @@ def load_hardware_config(hardware_config=None):
                 f'{HARDWARE_DIR_ENVVAR})'
             )
 
-    print('Using olfactometer hardware definition at:', hardware_config_path)
-    with open(hardware_config_path, 'r') as f:
+    return path
+
+
+def load_hardware_config(hardware_config=None):
+    """Returns dict loaded from YAML hardware config.
+
+    Args:
+    hardware_config (optional str): (default=`None`) path to YAML config file,
+        or prefix of one of the YAML files under `HARDWARE_DIR_ENVVAR`.
+        If `None`, will try `HARDWARE_DIR_ENVVAR` and `DEFAULT_HARDWARE_ENVVAR`.
+
+    Raises `IOError` if some required file / directory is not found.
+    """
+    path = hardware_config_path(hardware_config)
+
+    print('Using olfactometer hardware definition at:', path)
+    with open(path, 'r') as f:
         hardware_yaml_dict = yaml.safe_load(f)
 
     validate_hardware_dict(hardware_yaml_dict)

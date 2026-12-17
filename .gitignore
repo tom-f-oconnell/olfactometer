@@ -2,6 +2,8 @@
 *.pb.h
 *_pb2.py
 *_pb2.stamp
+# Written by .github/workflows/gui.yml when building the app
+olfactometer/_build_info.py
 venv/
 __pycache__/
 *.egg-info/

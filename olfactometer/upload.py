@@ -252,6 +252,17 @@ def arduino_cli_boards():
     return port_fqbns
 
 
+def list_boards():
+    """Returns list of [port, fqbn, is_driver_board], for connected boards.
+
+    The same boards `get_port_and_fqbn` would choose from, with no port or fqbn passed.
+    No ports are opened.
+    """
+    return ([[p, DRIVER_BOARD_FQBN, True] for p in driver_board_ports()] +
+        [[p, f, False] for p, f in arduino_cli_boards()]
+    )
+
+
 def get_port_and_fqbn(port=None, fqbn=None, will_upload=True):
     """
     Returns (port, fqbn). Any passed inputs will be returned unchanged.

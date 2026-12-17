@@ -1,0 +1,149 @@
+#!/usr/bin/env python3
+
+"""
+Tests the GUI's status protocol with commands run as its child processes (against a
+simulated board), and how it builds command arguments. No window is opened.
+"""
+
+import os
+from os.path import dirname, join
+import queue
+import subprocess
+import sys
+import threading
+import time
+
+import pytest
+import yaml
+
+from olfactometer import status
+
+FAKE_CHILD = join(dirname(__file__), 'fake_board_child.py')
+
+
+def write_config(tmp_path, post_pulse_us):
+    config = {
+        'settings': {'timing': {'pre_pulse_us': 100000, 'pulse_us': 100000,
+            'post_pulse_us': post_pulse_us
+        }},
+        'pin_sequence': {'pin_groups': [{'pins': [3]}, {'pins': [4]}, {'pins': [3, 4]}]},
+        'pins2odors': {3: {'name': 'a', 'log10_conc': -3}, 4: {'name': 'b'}},
+    }
+    path = tmp_path / 'experiment.yaml'
+    path.write_text(yaml.dump(config))
+    return path
+
+
+class Child:
+    def __init__(self, tmp_path, config):
+        env = {**os.environ, status.GUI_CHILD_ENVVAR: '1',
+            'OLFACTOMETER_NO_CLIPBOARD': '1', 'PYTHONUNBUFFERED': '1',
+            'PYTHONIOENCODING': 'utf-8'
+        }
+        port = 'COM99' if sys.platform == 'win32' else os.devnull
+        self.proc = subprocess.Popen([sys.executable, FAKE_CHILD, 'olf', str(config),
+            '-p', port, '-f', 'arduino:avr:mega'], cwd=tmp_path, env=env,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, encoding='utf-8'
+        )
+        self.events = queue.Queue()
+        self.output = []
+        threading.Thread(target=self._read, daemon=True).start()
+
+    def _read(self):
+        for line in self.proc.stdout:
+            self.output.append(line)
+            event = status.parse(line)
+            if event is not None:
+                self.events.put(event)
+
+    def wait_for(self, kind, timeout_s=30):
+        deadline = time.time() + timeout_s
+        seen = []
+        while time.time() < deadline:
+            try:
+                event = self.events.get(timeout=0.5)
+            except queue.Empty:
+                if self.proc.poll() is not None and self.events.empty():
+                    break
+                continue
+            seen.append(event)
+            if event['event'] == kind:
+                return event, seen
+        pytest.fail(f'no {kind} event. output:\n{"".join(self.output)}')
+
+    def send(self, command):
+        self.proc.stdin.write(command + '\n')
+        self.proc.stdin.flush()
+
+
+@pytest.fixture
+def child(tmp_path):
+    children = []
+
+    def make(post_pulse_us):
+        c = Child(tmp_path, write_config(tmp_path, post_pulse_us))
+        children.append(c)
+        return c
+
+    yield make
+    for c in children:
+        if c.proc.poll() is None:
+            c.proc.kill()
+
+
+def test_run_to_finish(child):
+    c = child(200000)
+    run, _ = c.wait_for('run')
+    assert run['n_trials'] == 3
+    assert run['pins2odors'] == [[3, 'a @ -3'], [4, 'b']]
+
+    c.wait_for('waiting')
+    c.send('start')
+    _, seen = c.wait_for('finished')
+    trials = [e for e in seen if e['event'] == 'trial']
+    assert [t['index'] for t in trials] == [0, 1, 2]
+    assert trials[2]['odors'] == 'a @ -3 AND b'
+    assert c.proc.wait(timeout=30) == 0
+
+
+def test_stop_resets_board(child):
+    c = child(5000000)
+    c.wait_for('waiting')
+    c.send('start')
+    c.wait_for('trial')
+    c.send('stop')
+    assert c.proc.wait(timeout=30) == 130
+    output = ''.join(c.output)
+    assert 'fake board reset' in output
+    assert 'Stopped' in output
+
+
+def test_stop_while_waiting(child):
+    c = child(200000)
+    c.wait_for('waiting')
+    c.send('stop')
+    assert c.proc.wait(timeout=30) == 130
+
+
+def test_option_args():
+    gui = pytest.importorskip('olfactometer.gui')
+    assert gui.option_args([('-b', True), ('-c', False), ('-i', ' 3,4 '),
+        ('-s', ''), ('-n', None), ('--cassette-set', '2')]
+    ) == ['-b', '-i', '3,4', '--cassette-set', '2']
+
+    boards = {'COM3 (driver board)': ('COM3', 'arduino:avr:mega', True)}
+    assert gui.board_args('COM3 (driver board)', boards) == ['-p', 'COM3', '-f',
+        'arduino:avr:mega'
+    ]
+    assert gui.board_args(gui.AUTO_BOARD, boards) == []
+    assert gui.command_argv('olf', ['x.yaml'])[-3:] == ['olfactometer', 'olf',
+        'x.yaml'
+    ]
+
+
+def test_format_duration():
+    gui = pytest.importorskip('olfactometer.gui')
+    assert gui.format_duration(65) == '1:05'
+    assert gui.format_duration(3725) == '1:02:05'
+    assert gui.format_duration(-3) == '0:00'

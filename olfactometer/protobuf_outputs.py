@@ -35,6 +35,10 @@ def _stamp(proto_file):
 def generate_protobuf_outputs():
     """Generates olf_pb2.py from olf.proto, unless it is already current.
     """
+    # The frozen GUI app is built with olf_pb2.py already generated.
+    if getattr(sys, 'frozen', False):
+        return
+
     proto_file = join(THIS_PACKAGE_DIR, 'olf.proto')
     output_file = join(THIS_PACKAGE_DIR, 'olf_pb2.py')
     stamp_file = join(THIS_PACKAGE_DIR, 'olf_pb2.stamp')

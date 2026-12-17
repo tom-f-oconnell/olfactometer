@@ -1,3 +1,49 @@
+Runs odor delivery experiments on an Arduino-controlled olfactometer: each config lists
+which valves open on each trial and the trial timing, and the Arduino follows it. There
+is a desktop app, and command line programs that also cover more specialized uses.
+
+### Installing the app
+
+**Windows:**
+1. Download [Olfactometer-Setup.exe](https://github.com/tom-f-oconnell/olfactometer/releases/latest/download/Olfactometer-Setup.exe).
+2. Open it. If Windows says it "protected your PC", click **More info**, then
+   **Run anyway** (the installer isn't signed).
+3. Click through the installer. It needs no administrator rights, and adds an
+   **Olfactometer** icon to the desktop and the Start menu.
+
+**Linux:** download
+[Olfactometer-linux.tar.gz](https://github.com/tom-f-oconnell/olfactometer/releases/latest/download/Olfactometer-linux.tar.gz),
+then, in a terminal:
+```
+cd ~/Downloads
+tar -xzf Olfactometer-linux.tar.gz
+./install.sh
+```
+This adds an icon to the desktop and the applications menu.
+
+Nothing else (Python, arduino-cli) needs installing. The app checks for updates when it
+opens (and every few hours), and shows a bar at the top to install one. It also checks
+the hardware config: if it's in a git repository with newer changes, the bar offers to
+show the changes and update it (only once you approve), and it says if the current code
+finds problems with it.
+
+### Using the app
+
+1. Plug in the Arduino (or driver board), and open **Olfactometer**.
+2. Under **Setup**, pick the board (**Find automatically** works if only one is
+   connected), the hardware config, and the folder where generated configs and CSVs
+   should go.
+3. On the **Experiment** tab, choose the config file (or folder of numbered configs),
+   then click **Run experiment**.
+4. Connect odors as listed under **Pins to connect odors to**, then click **Start**.
+   The **Status** area shows the trial, the odors, and the time left. **Stop** ends the
+   run early (with all valves closed).
+
+The **Valves**, **Lines** and **Firmware & info** tabs run the commands below
+(`olf-test-valves`, `olf-line-pressures`, ...). Leave a box blank to use the default.
+**Create desktop shortcut** (on **Firmware & info**) makes the icon again, e.g. after
+installing with `pip` instead of the installer (or run `olf-gui --create-shortcut`).
+
 
 ### Main commands
 
@@ -184,7 +230,10 @@ Some AVR based boards known not to work:
 - Arduino Nano Every
 
 
-### Installation
+### Command line installation
+
+Only needed for the command line programs, or to change the code. The app above needs
+none of this. `olf-gui` opens the app from such an install.
 
 #### Dependencies
 - `python3.8+`
@@ -335,6 +384,22 @@ anything (`-c` to compile instead of using prebuilt firmware).
 The sketch can still be compiled and uploaded with `arduino-cli` or the Arduino IDE
 (`olf-upload -d -b <dir>` writes a sketch and libraries to `<dir>`). That firmware
 prints another version, so `olf` replaces it, unless run with `-a`.
+
+
+#### App
+
+The app (`olfactometer/gui.py`) runs each command as a child process, which reports its
+progress to it as status lines (`olfactometer/status.py`). On each push to `master` that
+changes the code, CI ([.github/workflows/gui.yml](.github/workflows/gui.yml)) builds it
+with PyInstaller ([packaging/](packaging/)) into the Windows installer and Linux archive,
+and publishes them as a release (`v0.1.<n>`), which installed apps update to. To build
+it locally:
+```
+pip install pyinstaller
+pyinstaller --noconfirm packaging/olfactometer.spec
+```
+`dist/Olfactometer/` then has the app (`Olfactometer`) and `olf-cli`, which runs any
+command (e.g. `olf-cli olf config.yaml`).
 
 
 #### Testing valves

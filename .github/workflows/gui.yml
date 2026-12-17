@@ -1,0 +1,131 @@
+# Builds the GUI app (Windows installer, Linux archive) with PyInstaller, and publishes
+# them as a GitHub release (v0.1.<run number>), for each change to the code on master.
+# The README links to the latest release's files, and the app checks for newer ones.
+name: GUI app
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - 'olfactometer/**'
+      - 'packaging/**'
+      - 'setup.py'
+      - '.github/workflows/gui.yml'
+  # (also run by firmware.yml, after it commits new prebuilt firmware)
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+# Only the newest change needs a release.
+concurrency:
+  group: gui
+  cancel-in-progress: true
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        # (the oldest available Ubuntu, so the Linux app runs on older systems too)
+        os: [windows-latest, ubuntu-22.04]
+    runs-on: ${{ matrix.os }}
+    outputs:
+      firmware_current: ${{ steps.firmware.outputs.current }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          # Latest commit (e.g. with prebuilt firmware firmware.yml just committed).
+          ref: master
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - run: pip install -e . pyinstaller
+
+      # If the firmware sources changed, firmware.yml builds it and then runs this again.
+      - name: Check prebuilt firmware is current
+        id: firmware
+        shell: bash
+        run: |
+          python -c "import olfactometer"
+          version=$(python -m olfactometer olf-version-str | tail -n 1)
+          if ls olfactometer/firmware/prebuilt/ | grep -qF "$version"; then
+            echo "current=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Prebuilt firmware not built yet for $version. Skipping."
+            echo "current=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Version
+        if: steps.firmware.outputs.current == 'true'
+        shell: bash
+        run: |
+          echo "VERSION=0.1.${{ github.run_number }}" >> "$GITHUB_ENV"
+          printf 'VERSION = "0.1.%s"\nCOMMIT = "%s"\n' "${{ github.run_number }}" \
+            "$(git rev-parse HEAD)" > olfactometer/_build_info.py
+
+      - if: steps.firmware.outputs.current == 'true'
+        run: pyinstaller --noconfirm packaging/olfactometer.spec
+
+      - name: Check the app runs its commands
+        if: steps.firmware.outputs.current == 'true'
+        shell: bash
+        run: |
+          cli=dist/Olfactometer/olf-cli
+          "$cli" olf-generators
+          "$cli" olf-boards
+          # Must match the prebuilt firmware it ships, or it would upload every time.
+          ls dist/Olfactometer/_internal/olfactometer/firmware/prebuilt/ | \
+            grep -F "$("$cli" olf-version-str | tail -n 1)"
+
+      - name: Windows installer
+        if: steps.firmware.outputs.current == 'true' && runner.os == 'Windows'
+        shell: bash
+        run: |
+          iscc="/c/Program Files (x86)/Inno Setup 6/ISCC.exe"
+          [ -f "$iscc" ] || choco install innosetup -y --no-progress
+          "$iscc" -DAppVersion="$VERSION" packaging/windows/olfactometer.iss
+
+      - name: Linux archive
+        if: steps.firmware.outputs.current == 'true' && runner.os == 'Linux'
+        run: |
+          cp packaging/linux/install.sh dist/
+          tar -C dist -czf dist/Olfactometer-linux.tar.gz Olfactometer install.sh
+
+      - uses: actions/upload-artifact@v4
+        if: steps.firmware.outputs.current == 'true'
+        with:
+          name: gui-${{ runner.os }}
+          path: |
+            dist/Olfactometer-Setup.exe
+            dist/Olfactometer-linux.tar.gz
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: needs.build.outputs.firmware_current == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="v0.1.${{ github.run_number }}"
+          sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/master" --jq .sha)
+          # Notes list the commits since the last release (shown when updating).
+          prev=$(gh release view -R "$GITHUB_REPOSITORY" --json tagName --jq .tagName \
+            2>/dev/null || true)
+          if [ -n "$prev" ]; then
+            gh api "repos/$GITHUB_REPOSITORY/compare/$prev...$sha" \
+              --jq '.commits[].commit.message | split("\n")[0] | "- " + .' > notes.md
+          else
+            echo "First release of the app." > notes.md
+          fi
+          gh release create "$tag" -R "$GITHUB_REPOSITORY" --target "$sha" --latest \
+            --title "Olfactometer $tag" --notes-file notes.md \
+            Olfactometer-Setup.exe Olfactometer-linux.tar.gz
