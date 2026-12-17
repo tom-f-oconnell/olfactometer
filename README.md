@@ -45,7 +45,7 @@ hard to see this way, since the orifice takes most of the pressure.
 
 Measures flow restricting orifices that screw into the valve manifold (like the 10-32 to
 barb ones used in
-[mixing-olfactometer](https://github.com/tom-f-oconnell/mixing-olfactometer)), and picks
+[mixing-olfactometer](https://github.com/ejhonglab/mixing-olfactometer)), and picks
 the ones that match best. For example, to find the best 17 of 50:
 ```
 olf-match-orifices 50 -g 17
@@ -126,7 +126,7 @@ are found by asking each serial port whose USB IDs are in
 (Addressable)" wiring), as long as each has its own address, and none is set to "@".
 
 If they are all on one known port (like port C of the
-[mixing-olfactometer](https://github.com/tom-f-oconnell/mixing-olfactometer) driver
+[mixing-olfactometer](https://github.com/ejhonglab/mixing-olfactometer) driver
 board), name it in the hardware config instead, and no other port is searched or opened:
 ```
 flow_controllers_port: /dev/serial/by-id/usb-FTDI_Quad_RS232-HS-if02-port0
