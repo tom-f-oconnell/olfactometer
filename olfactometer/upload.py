@@ -501,7 +501,7 @@ def upload_firmware(port, fqbn, arduino_debug_prints=False, verbose=False):
     if (not arduino_debug_prints and _canonical_fqbn(fqbn) in stk500v2.SUPPORTED_BOARDS
         and exists(hex_path)):
 
-        print(f'Uploading {relpath(hex_path, THIS_PACKAGE_DIR)} to {port}')
+        print(f'Uploading {split(hex_path)[1]} to {port}')
         stk500v2.upload(port, hex_path, fqbn=fqbn, verbose=verbose)
         return
 
