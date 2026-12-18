@@ -387,6 +387,9 @@ def connect(port, fqbn, check_version=True, timeout_s=2.0, verbose=False):
     """
     expected = upload.firmware_version(fqbn)
     for attempt in range(2):
+        status.step(f'Connecting to the board on {port} (resetting it, and reading its '
+            'firmware version)', timeout_s=timeout_s
+        )
         ser = serial.Serial(port, baud_rate, timeout=0.1)
         version = _read_version(ser, timeout_s)
         if verbose:
@@ -592,6 +595,7 @@ def run(config, port=None, fqbn=None, do_upload=False, timeout_s=2.0,
     flow_setpoints_sequence = None
     mfc_id2flow_controller = None
     if flow.flow_setpoints_sequence_key in config_dict:
+        status.step('Connecting to flow controllers')
         try:
             mfc_id2flow_controller, are_flows_constant = flow.open_alicat_controllers(
                 config_dict, verbose=verbose
@@ -614,11 +618,10 @@ def run(config, port=None, fqbn=None, do_upload=False, timeout_s=2.0,
         # TODO TODO replace w/ checking flows and continuing once they get within some
         # tolerance
         mfc_settling_wait_s = 2.0
-        print(f'Waiting {mfc_settling_wait_s:.1f}s for MFCs to reach set points...',
-            end='', flush=True
+        status.step('Waiting for MFCs to reach set points',
+            timeout_s=mfc_settling_wait_s
         )
         time.sleep(mfc_settling_wait_s)
-        print('done', flush=True)
 
     if not settings.follow_hardware_timing:
         expected_finish = datetime.now() + timedelta(seconds=expected_duration_s)

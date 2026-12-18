@@ -15,7 +15,7 @@ import json
 import re
 
 import olfactometer
-from olfactometer import util, stk500v2, THIS_PACKAGE_DIR
+from olfactometer import status, util, stk500v2, THIS_PACKAGE_DIR
 
 
 sketch_name = 'olfactometer.ino'
@@ -238,31 +238,30 @@ def _parse_board_list(data):
     return port_fqbns
 
 
-def arduino_cli_boards():
-    """Returns list of (port, fqbn) for each board arduino-cli recognizes, plus any
-    other genuine Mega / Uno `known_usb_boards` finds (e.g. without arduino-cli).
-    """
-    usb_boards = known_usb_boards()
-    if not arduino_cli_available():
-        return usb_boards
+ARDUINO_CLI_TIMEOUT_S = 20
 
+
+def arduino_cli_boards():
+    """Returns list of (port, fqbn) for each board arduino-cli recognizes (empty if
+    arduino-cli is not installed, fails, or takes over `ARDUINO_CLI_TIMEOUT_S`).
+
+    Slow (seconds, or longer without internet, for some versions), so only used when
+    boards aren't found by their USB IDs (`known_usb_boards`, `driver_board_ports`).
+    """
+    if not arduino_cli_available():
+        return []
+
+    status.step('Asking arduino-cli for boards', timeout_s=ARDUINO_CLI_TIMEOUT_S)
     try:
         out = check_output(['arduino-cli', 'board', 'list', '--format', 'json'],
-            timeout=60
+            timeout=ARDUINO_CLI_TIMEOUT_S, stderr=DEVNULL
         )
-        port_fqbns = _parse_board_list(json.loads(out.decode()))
+        return _parse_board_list(json.loads(out.decode()))
     except (CalledProcessError, TimeoutExpired, OSError, ValueError, KeyError,
         TypeError) as err:
 
-        warnings.warn(f'could not list boards with arduino-cli ({err!r}). only '
-            'finding genuine Arduino Mega / Uno boards.'
-        )
-        return usb_boards
-
-    for port, fqbn in usb_boards:
-        if not any(_same_port(port, p) for p, _ in port_fqbns):
-            port_fqbns.append((port, fqbn))
-    return port_fqbns
+        warnings.warn(f'could not list boards with arduino-cli ({err!r})')
+        return []
 
 
 def serial_ports():
@@ -282,9 +281,12 @@ def list_boards():
     The same boards `get_port_and_fqbn` would choose from, with no port or fqbn passed.
     No ports are opened.
     """
-    return ([[p, DRIVER_BOARD_FQBN, True] for p in driver_board_ports()] +
-        [[p, f, False] for p, f in arduino_cli_boards()]
+    boards = ([[p, DRIVER_BOARD_FQBN, True] for p in driver_board_ports()] +
+        [[p, f, False] for p, f in known_usb_boards()]
     )
+    if not boards:
+        boards = [[p, f, False] for p, f in arduino_cli_boards()]
+    return boards
 
 
 def get_port_and_fqbn(port=None, fqbn=None, will_upload=True):
@@ -292,8 +294,9 @@ def get_port_and_fqbn(port=None, fqbn=None, will_upload=True):
     Returns (port, fqbn). Any passed inputs will be returned unchanged.
 
     If either input is passed, only boards matching it are considered. Candidates are
-    boards arduino-cli recognizes, and port A of any mixing-olfactometer driver board
-    (as an Arduino Mega). Driver boards are found by their serial number
+    genuine Arduino Megas / Unos (by USB IDs), and port A of any mixing-olfactometer
+    driver board (as an Arduino Mega), or, only if none of those match, boards
+    arduino-cli recognizes (which is slow). Driver boards are found by their serial number
     (`DRIVER_BOARD_SERIAL_PREFIX`), or, at a passed port, by USB IDs alone (for a board
     whose settings memory has not been written yet). No ports are opened here.
     """
@@ -323,10 +326,13 @@ def get_port_and_fqbn(port=None, fqbn=None, will_upload=True):
             (fqbn is None or _same_fqbn(f, fqbn))
         ]
 
+    status.step('Looking for connected boards')
     driver_board_found = matching([(p, DRIVER_BOARD_FQBN)
         for p in driver_board_ports(any_serial=port is not None)
     ])
-    found = matching(arduino_cli_boards()) + driver_board_found
+    found = matching(known_usb_boards()) + driver_board_found
+    if not found:
+        found = matching(arduino_cli_boards())
 
     match_str = ' and '.join(f'{k}={v}' for k, v in (('port', port), ('fqbn', fqbn))
         if v is not None
@@ -536,7 +542,7 @@ def upload_firmware(port, fqbn, arduino_debug_prints=False, verbose=False):
     if (not arduino_debug_prints and _canonical_fqbn(fqbn) in stk500v2.SUPPORTED_BOARDS
         and exists(hex_path)):
 
-        print(f'Uploading {split(hex_path)[1]} to {port}')
+        status.step(f'Uploading firmware {split(hex_path)[1]} to {port}')
         stk500v2.upload(port, hex_path, fqbn=fqbn, verbose=verbose)
         return
 

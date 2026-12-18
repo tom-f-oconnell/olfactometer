@@ -26,6 +26,7 @@ import time
 import urllib.error
 import urllib.request
 import warnings
+import zipfile
 
 import yaml
 
@@ -372,18 +373,74 @@ def drive_roots():
     return [r for r in roots if isdir(r)]
 
 
+def _update_dir_in(d):
+    """Returns `d`, or the folder of the same name in it (as Windows extracts
+    olfactometer-update.zip by default), if it has an update manifest, else None.
+    """
+    for candidate in (d, join(d, USB_DIR_NAME)):
+        if os.path.isfile(join(candidate, MANIFEST)):
+            return candidate
+    return None
+
+
+def _extract_update_zip(zip_path):
+    """Returns a folder with the update in zip file `zip_path` extracted (reused while
+    the zip is unchanged), or None if it has no update manifest.
+    """
+    st = os.stat(zip_path)
+    key = hashlib.sha256(f'{abspath(zip_path)}|{st.st_size}|{st.st_mtime}'.encode()
+        ).hexdigest()[:16]
+    dest = join(tempfile.gettempdir(), 'olfactometer-update-zips', key)
+    done_marker = join(dest, '.extracted')
+    if not os.path.exists(done_marker):
+        if isdir(dest):
+            shutil.rmtree(dest, ignore_errors=True)
+        try:
+            with zipfile.ZipFile(zip_path) as z:
+                if not any(n.endswith(MANIFEST) for n in z.namelist()):
+                    return None
+                # (extract sanitizes member paths, keeping them under dest)
+                z.extractall(dest)
+        except (zipfile.BadZipFile, OSError):
+            return None
+        with open(done_marker, 'w'):
+            pass
+
+    for root, _, files in os.walk(dest):
+        if MANIFEST in files:
+            return root
+    return None
+
+
 def find_update_dirs(roots=None):
-    """Returns list of `USB_DIR_NAME` folders at the top of each drive in `roots`
+    """Returns list of folders with an update, from the top of each drive in `roots`
     (default: `drive_roots()`).
+
+    An update is the folder `USB_DIR_NAME` (or that folder inside one of the same name,
+    as Windows extracts the zip by default), or the zip downloaded from a release
+    (`USB_DIR_NAME`*.zip, e.g. with ' (1)' added by the browser), not extracted.
+    Zips are extracted to a temporary folder, which is what is returned for them.
     """
     if roots is None:
         roots = drive_roots()
     found = []
     for root in roots:
-        d = join(root, USB_DIR_NAME)
         try:
+            d = join(root, USB_DIR_NAME)
             if isdir(d):
-                found.append(d)
+                update = _update_dir_in(d)
+                if update is not None:
+                    found.append(update)
+            for search in (root, d):
+                if not isdir(search):
+                    continue
+                for name in sorted(os.listdir(search)):
+                    if (name.lower().startswith(USB_DIR_NAME) and
+                        name.lower().endswith('.zip')):
+
+                        update = _extract_update_zip(join(search, name))
+                        if update is not None:
+                            found.append(update)
         except OSError:
             pass
     return found

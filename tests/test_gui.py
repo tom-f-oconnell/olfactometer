@@ -94,8 +94,10 @@ def child(tmp_path):
 
 def test_run_to_finish(child):
     c = child(200000)
-    run, _ = c.wait_for('run')
+    run, seen = c.wait_for('run')
     assert run['n_trials'] == 3
+    steps = [e['text'] for e in seen if e['event'] == 'step']
+    assert any(t.startswith('Connecting to the board') and 'up to' in t for t in steps)
     assert run['pins2odors'] == [[3, 'a @ -3'], [4, 'b']]
 
     c.wait_for('waiting')
@@ -137,6 +139,13 @@ def test_option_args():
         'arduino:avr:mega'
     ]
     assert gui.board_args(gui.AUTO_BOARD, boards) == []
+    auto = gui.auto_board_label([('COM7', 'arduino:avr:mega', False)])
+    assert auto == 'Find automatically (found Arduino Mega on COM7)'
+    assert gui.board_args(auto, boards, ('COM7', 'arduino:avr:mega')) == ['-p', 'COM7',
+        '-f', 'arduino:avr:mega'
+    ]
+    assert gui.board_args(auto, boards, None) == []
+    assert 'none found' in gui.auto_board_label([])
     assert gui.command_argv('olf', ['x.yaml'])[-3:] == ['olfactometer', 'olf',
         'x.yaml'
     ]

@@ -283,3 +283,31 @@ def test_usb_hardware_file(tmp_path):
     backup = updates.apply_hardware_update(info)
     assert open(backup).read() == HARDWARE
     assert 'co2_pin: 5' in (local / 'rig.yaml').read_text()
+
+
+def test_usb_update_nested_or_zipped(tmp_path, as_windows_app):
+    import zipfile
+
+    # As Windows extracts olfactometer-update.zip by default
+    nested = make_update_dir(tmp_path / 'E' / updates.USB_DIR_NAME, '0.1.10')
+    assert updates.find_update_dirs([str(tmp_path / 'E')]) == [str(nested)]
+
+    # The zip itself, not extracted (with a name the browser made unique)
+    source = make_update_dir(tmp_path / 'release', '0.1.12')
+    drive = tmp_path / 'F'
+    drive.mkdir()
+    with zipfile.ZipFile(drive / f'{updates.USB_DIR_NAME} (1).zip', 'w') as z:
+        for f in source.iterdir():
+            z.write(f, f'{updates.USB_DIR_NAME}/{f.name}')
+    (drive / 'unrelated.zip').write_bytes(b'not a zip')
+    dirs = updates.find_update_dirs([str(drive)])
+    assert len(dirs) == 1
+    # (extracted once, while the zip is unchanged)
+    assert updates.find_update_dirs([str(drive)]) == dirs
+
+    update, errors = updates.check_usb(updates.find_update_dirs([str(tmp_path / 'E'),
+        str(drive)
+    ]))
+    assert errors == [] and update['latest'] == '0.1.12'
+    assert updates.update_app(update) is True
+    assert len(as_windows_app) == 1

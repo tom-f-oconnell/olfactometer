@@ -55,10 +55,24 @@ def test_single_recognized_board(fake):
 
 
 def test_fqbn_picks_among_recognized(fake):
-    fake(cli_boards=[MEGA, UNO], comports=linux_ft4232h())
+    fake(cli_boards=[MEGA, UNO])
     assert upload.get_port_and_fqbn(fqbn='arduino:avr:uno') == UNO
     with pytest.raises(IOError, match='multiple'):
         upload.get_port_and_fqbn()
+
+
+def test_arduino_cli_only_if_needed(fake, monkeypatch):
+    fake(cli_boards=[UNO], comports=linux_ft4232h())
+    # (only boards found by USB IDs, as arduino-cli is slow)
+    calls = []
+    monkeypatch.setattr(upload, 'check_output', lambda *a, **k: calls.append(a) or
+        cli_json(UNO)
+    )
+    assert upload.get_port_and_fqbn() == ('/dev/ttyUSB0', upload.DRIVER_BOARD_FQBN)
+    assert calls == []
+    # (unless none of those match)
+    assert upload.get_port_and_fqbn(fqbn='arduino:avr:uno') == UNO
+    assert len(calls) == 1
 
 
 def test_fqbn_contradicting_only_board(fake):
@@ -89,7 +103,10 @@ def test_other_ft4232h_ignored(fake):
 
 
 def test_driver_board_and_arduino_ambiguous(fake):
-    fake(cli_boards=[MEGA, UNO], comports=linux_ft4232h())
+    mega = SimpleNamespace(device='/dev/ttyACM0', vid=0x2341, pid=0x0042,
+        location=None, serial_number='85036313530351F0B1A1'
+    )
+    fake(cli_boards=[UNO], comports=[mega] + linux_ft4232h())
     with pytest.raises(IOError, match='driver board'):
         upload.get_port_and_fqbn(fqbn='arduino:avr:mega')
     assert upload.get_port_and_fqbn(fqbn='arduino:avr:uno') == UNO
@@ -195,7 +212,7 @@ def test_board_list_formats():
     ]
 
 
-def test_genuine_boards_arduino_cli_missed(fake, monkeypatch):
+def test_genuine_boards_without_arduino_cli(fake, monkeypatch):
     mega = SimpleNamespace(device='COM7', vid=0x2341, pid=0x0042, location=None,
         serial_number='85036313530351F0B1A1', description='Arduino Mega 2560 (COM7)'
     )
@@ -204,13 +221,13 @@ def test_genuine_boards_arduino_cli_missed(fake, monkeypatch):
     monkeypatch.setattr(upload, 'check_output', lambda *a, **k: b'{"unknown": 1}')
     assert upload.get_port_and_fqbn() == ('COM7', 'arduino:avr:mega')
 
+    fake(windows=True)
     monkeypatch.setattr(upload, 'check_output', lambda *a, **k: b'not json')
     with pytest.warns(UserWarning, match='arduino-cli'):
-        assert upload.get_port_and_fqbn() == ('COM7', 'arduino:avr:mega')
+        with pytest.raises(IOError, match='no boards found'):
+            upload.get_port_and_fqbn()
 
-    # (not listed twice, when arduino-cli finds it too)
-    fake(cli_boards=[('COM7', 'arduino:avr:mega')], comports=[mega], windows=True)
-    assert upload.get_port_and_fqbn() == ('COM7', 'arduino:avr:mega')
+    fake(comports=[mega], windows=True)
     assert upload.serial_ports() == [['COM7', 'Arduino Mega 2560 (COM7)', '2341:0042',
         '85036313530351F0B1A1'
     ]]

@@ -88,13 +88,39 @@ def format_duration(seconds):
     return f'{m}:{s:02d}'
 
 
-def board_args(board_choice, boards):
+BOARD_NAMES = {'arduino:avr:mega': 'Arduino Mega', 'arduino:avr:uno': 'Arduino Uno'}
+
+
+def board_name(fqbn, is_driver=False):
+    return 'driver board' if is_driver else BOARD_NAMES.get(fqbn, fqbn)
+
+
+def board_args(board_choice, boards, auto_board=None):
     """Returns -p/-f args for the board choice in the board menu.
+
+    `auto_board` is the (port, fqbn) to use for `AUTO_BOARD` (the one board found),
+    if any. Otherwise the command finds the board itself.
     """
+    if board_choice.startswith(AUTO_BOARD):
+        return ['-p', auto_board[0], '-f', auto_board[1]] if auto_board else []
     for label, (port, fqbn, _) in boards.items():
         if label == board_choice:
             return ['-p', port, '-f', fqbn]
     return []
+
+
+def auto_board_label(recognized, looking=False):
+    """Returns menu text for `AUTO_BOARD`, saying what it found (`recognized` boards
+    are (port, fqbn, is_driver_board)).
+    """
+    if looking:
+        return f'{AUTO_BOARD} (looking…)'
+    if len(recognized) == 1:
+        port, fqbn, is_driver = recognized[0]
+        return f'{AUTO_BOARD} (found {board_name(fqbn, is_driver)} on {port})'
+    if not recognized:
+        return f'{AUTO_BOARD} (none found yet: Refresh, or looks again when run)'
+    return f'{AUTO_BOARD} ({len(recognized)} boards found: pick one)'
 
 
 def option_args(spec):
@@ -378,6 +404,7 @@ class App:
 
         ttk.Label(frame, text='Board:').grid(row=0, column=0, sticky='e')
         self.board_var = tk.StringVar(value=AUTO_BOARD)
+        self.recognized_boards = []
         self.board_menu = ttk.Combobox(frame, textvariable=self.board_var,
             state='readonly'
         )
@@ -763,8 +790,16 @@ class App:
         if is_default_hardware(self.hardware_var.get()):
             self.hardware_var.set(label)
 
+    def set_auto_label(self, label):
+        values = list(self.board_menu['values'] or [])
+        values = [label] + [v for v in values if not v.startswith(AUTO_BOARD)]
+        self.board_menu['values'] = values
+        if self.board_var.get().startswith(AUTO_BOARD):
+            self.board_var.set(label)
+
     def refresh_boards(self):
         self.append_log('Looking for boards…\n', 'note')
+        self.set_auto_label(auto_board_label([], looking=True))
 
         def find():
             out = None
@@ -802,9 +837,13 @@ class App:
             label = f'{port} ({details}) - not recognized, use as an Arduino Mega'
             self.boards[label] = (port, 'arduino:avr:mega', False)
 
-        self.board_menu['values'] = [AUTO_BOARD] + list(self.boards)
+        self.recognized_boards = [(port, fqbn, is_driver) for port, fqbn, is_driver in
+            boards
+        ]
+        auto = auto_board_label(self.recognized_boards)
+        self.board_menu['values'] = [auto] + list(self.boards)
         if self.board_var.get() not in self.boards:
-            self.board_var.set(AUTO_BOARD)
+            self.board_var.set(auto)
 
         if recognized:
             self.append_log('Boards: ' + ', '.join(recognized) + '\n', 'note')
@@ -1121,6 +1160,22 @@ class App:
 
     # Commands ---------------------------------------------------------------------
 
+    def auto_board(self):
+        """Returns (port, fqbn) of the one board found, if it is still connected.
+        """
+        if len(self.recognized_boards) != 1:
+            return None
+        port, fqbn, _ = self.recognized_boards[0]
+        try:
+            from serial.tools import list_ports
+            connected = [p.device.upper() for p in list_ports.comports()]
+        except Exception:
+            return None
+        if port.upper() not in connected:
+            # (unplugged, or plugged in again with another port name)
+            return None
+        return port, fqbn
+
     def run_command(self, command, args, label=None, needs_board=False,
         needs_hardware=False):
 
@@ -1128,8 +1183,12 @@ class App:
             messagebox.showinfo(TITLE, 'Something is already running.')
             return
 
+        self.refresh_boards_after = False
         if needs_board:
-            args = board_args(self.board_var.get(), self.boards) + args
+            chosen = board_args(self.board_var.get(), self.boards, self.auto_board())
+            args = chosen + args
+            # (the command finds the board itself, which the menu should then show)
+            self.refresh_boards_after = not chosen
         if needs_hardware:
             args = self.hardware_args() + args
 
@@ -1138,6 +1197,7 @@ class App:
         self.reset_status()
         self.running_label = label or command
         self.state_var.set(f'{self.running_label}: starting…')
+        self.begin_step()
         self.append_log(f'\n$ {command} {" ".join(args)}\n', 'note')
         try:
             self.runner.start(argv, cwd=self.output_dir())
@@ -1231,7 +1291,22 @@ class App:
 
     # Status -----------------------------------------------------------------------
 
+    def begin_step(self, timeout_s=None):
+        """Shows activity (and time elapsed), until the next step or the run starts.
+        """
+        self.step_started_s = time.time()
+        self.step_timeout_s = timeout_s
+        self.progress.configure(mode='indeterminate')
+        self.progress.start(20)
+
+    def end_step(self):
+        self.step_started_s = None
+        self.progress.stop()
+        self.progress.configure(mode='determinate', value=0)
+        self.time_var.set('')
+
     def reset_status(self):
+        self.step_started_s = None
         self.expected_s = None
         self.started_s = None
         self.n_trials = None
@@ -1246,6 +1321,12 @@ class App:
 
     def handle_event(self, event):
         kind = event.get('event')
+        if kind == 'step':
+            self.state_var.set(f"{self.running_label}: {event['text']}")
+            self.begin_step(event.get('timeout_s'))
+        elif kind in ('run', 'waiting', 'started', 'finished'):
+            self.end_step()
+
         if kind == 'sequence':
             self.detail_var.set(f"Config {event['index'] + 1}/{event['n']}: "
                 f"{event['config']}"
@@ -1266,7 +1347,7 @@ class App:
                 self.time_var.set(f'{self.n_trials} trials, will take '
                     f'{format_duration(self.expected_s)}'
                 )
-            self.state_var.set(f'{self.running_label}: connecting…')
+            self.state_var.set(f'{self.running_label}: preparing…')
 
         elif kind == 'waiting':
             self.state_var.set('Ready: connect odors as listed, then press Start')
@@ -1298,7 +1379,14 @@ class App:
             self.progress.configure(mode='determinate', value=1000)
 
     def update_time(self):
-        if self.started_s is None or not self.runner.running:
+        if not self.runner.running:
+            return
+        if self.started_s is None:
+            if self.step_started_s is not None:
+                elapsed = time.time() - self.step_started_s
+                self.time_var.set(f'{elapsed:.0f} s' + (f' (gives up after '
+                    f'{self.step_timeout_s:g} s)' if self.step_timeout_s else '')
+                )
             return
         elapsed = time.time() - self.started_s
         if self.expected_s and not self.hardware_timing:
@@ -1312,6 +1400,8 @@ class App:
 
     def finished(self, returncode):
         stopped = self.runner.stop_requested_s is not None
+        if self.step_started_s is not None:
+            self.end_step()
         self.progress.stop()
         if stopped:
             self.state_var.set(f'{self.running_label}: stopped')
@@ -1326,6 +1416,10 @@ class App:
         self.stop_button['state'] = 'disabled'
         for b in self.run_buttons:
             b['state'] = 'normal'
+
+        # (the board may have been unplugged, or found by the command itself)
+        if returncode != 0 or getattr(self, 'refresh_boards_after', False):
+            self.refresh_boards()
 
     def poll(self):
         try:

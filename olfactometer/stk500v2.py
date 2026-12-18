@@ -12,6 +12,8 @@ import time
 
 import serial
 
+from olfactometer import status
+
 
 MESSAGE_START = 0x1B
 TOKEN = 0x0E
@@ -193,6 +195,13 @@ def reset(ser):
     ser.reset_input_buffer()
 
 
+def _progress(what, i, n):
+    """Reports progress every quarter of `n` pages."""
+    quarter = max(1, n // 4)
+    if i % quarter == 0:
+        status.step(f'{what} firmware: {100 * i // n}%')
+
+
 def upload(port, hex_path, fqbn='arduino:avr:mega', verify=True, verbose=False,
     _serial_cls=serial.Serial):
     """Writes the program in the Intel HEX file at `hex_path` to the board at `port`.
@@ -234,11 +243,14 @@ def upload(port, hex_path, fqbn='arduino:avr:mega', verify=True, verbose=False,
 
         # The bootloader erases a page before each write, in order from address 0, so
         # pages must be written in order from 0.
-        for addr in range(0, len(image), page_size):
+        n_pages = len(image) // page_size
+        for i, addr in enumerate(range(0, len(image), page_size)):
+            _progress('Writing', i, n_pages)
             prog.write_page(addr, image[addr:addr + page_size])
 
         if verify:
-            for addr in range(0, len(image), page_size):
+            for i, addr in enumerate(range(0, len(image), page_size)):
+                _progress('Verifying', i, n_pages)
                 if prog.read(addr, page_size) != image[addr:addr + page_size]:
                     raise UploadError(f'flash at 0x{addr:05x} differs from what was '
                         'written'

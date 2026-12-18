@@ -38,9 +38,8 @@ finds problems with it.
      current one (and their git history, if it's a git repository), or
    - download
      [olfactometer-update.zip](https://github.com/tom-f-oconnell/olfactometer/releases/latest/download/olfactometer-update.zip),
-     and extract it to the top of the USB drive (giving an `olfactometer-update`
-     folder). Hardware configs can be copied by hand into an
-     `olfactometer-update\hardware` folder.
+     and copy it to the top of the USB drive (extracted or not). Hardware configs can
+     be copied by hand into an `olfactometer-update\hardware` folder.
 2. Plug the drive into the other computer, with the app open. The bar at the top offers
    the update, and any hardware config that differs from the one on the drive (showing
    the differences, and only replacing it once you approve, keeping a backup).
@@ -52,8 +51,8 @@ copy is refused.
 
 1. Plug in the Arduino (or driver board), and open **Olfactometer**.
 2. Under **Setup**, pick the board (**Find automatically** works if only one is
-   connected), the hardware config, and the folder where generated configs and CSVs
-   should go.
+   connected, and says which it found), the hardware config, and the folder where
+   generated configs and CSVs should go.
 3. On the **Experiment** tab, choose the config file (or folder of numbered configs),
    then click **Run experiment**.
 4. Connect odors as listed under **Pins to connect odors to**, then click **Start**.

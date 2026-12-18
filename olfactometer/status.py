@@ -35,6 +35,16 @@ def emit(event: str, **fields) -> None:
     )
 
 
+def step(text: str, timeout_s=None) -> None:
+    """Prints what is being done now (e.g. something that may take a while), and tells
+    the GUI, which shows it with the time elapsed (and `timeout_s`, if passed).
+    """
+    if timeout_s is not None:
+        text += f' (up to {timeout_s:g} s)'
+    print(text, flush=True)
+    emit('step', text=text, timeout_s=timeout_s)
+
+
 def parse(line: str):
     """Returns the event dict in `line`, or None if it is not a status line.
     """
