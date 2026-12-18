@@ -2,7 +2,7 @@
 Takes YAML input describing a panel of odors and returns config to present
 them, either in the order in the YAML or randomly. Odors are assigned to random
 valves from the set of available valves (identified by the pin number driving
-them).
+them), except any odors given a fixed `pin`.
 
 No mixtures (across odor vials) supported in this config generation function.
 
@@ -26,6 +26,9 @@ odors:
    log10_conc: -6
  - name: methyl salicylate
    log10_conc: -3
+   # Optional. Always uses this valve (which must be one of the available valve pins).
+   # Odors without a `pin` are assigned randomly to the remaining valves.
+   pin: 3
 
 # Reformatted into settings.timing.*_us by [this] generator
 pre_pulse_s: 2
@@ -33,13 +36,10 @@ pulse_s: 1
 post_pulse_s: 11
 ```
 """
-# TODO probably support a `pin` key for each odor (perhaps allowed+required iff
-# an additional top-level `randomize_pins2odors: False` or something is present)
-
 import random
 import warnings
 from copy import deepcopy
-from typing import Any, Dict, Union
+from typing import Any, Dict, List, Union
 
 from olfactometer import util
 from olfactometer.generators import common
@@ -81,6 +81,12 @@ def is_co2(odor: Dict[str, Any]) -> bool:
     return odor['name'].upper() == 'CO2'
 
 
+odor_pin_key = 'pin'
+
+def without_pin(odor: Dict[str, Any]) -> Dict[str, Any]:
+    return {k: v for k, v in odor.items() if k != odor_pin_key}
+
+
 # TODO add option to ignore odors from a list of other configs (+thread thru to olf
 # CLI) (e.g. so that i don't do diagnostics in remy's megamat panel)?
 def make_config_dict(generator_config_yaml_dict):
@@ -116,6 +122,11 @@ def make_config_dict(generator_config_yaml_dict):
 
     - Used directly in this function:
       - 'odors'
+        - Each may have a 'pin' (optional), fixing which valve it uses. It must be one
+          of the available valve pins (or `co2_pin`, for CO2 with
+          compensate_co2_flow=False), and not shared with any other odor. Other odors
+          are assigned randomly to the remaining pins. For CO2 with
+          compensate_co2_flow=True, it fixes the "dummy" valve.
       - 'randomize_presentation_order' (optional, defaults to True)
       - 'n_repeats' (optional, defaults to 1)
       - 'co2_pin' (required iff an odor named 'CO2' is in 'odors')
@@ -193,6 +204,38 @@ def make_config_dict(generator_config_yaml_dict):
     have_air_mixes = any(common.is_air_mix(o) for o in odors_in_order)
 
     n_odors = len(manifold_odors)
+
+    # any fixed pins, from 'pin' keys on odors (None for odors to be assigned randomly)
+    fixed_pins = [None] * n_odors
+    for o in odors_in_order:
+        if common.is_air_mix(o) or odor_pin_key not in o:
+            continue
+
+        pin = o[odor_pin_key]
+        if not needs_manifold_pin(o):
+            if pin != co2_pin:
+                raise ValueError(f'CO2 is delivered by co2_pin ({co2_pin}) when '
+                    f'compensate_co2_flow=False, so it can not have pin: {pin!r}'
+                )
+            continue
+
+        if type(pin) is not int or pin not in available_valve_pins:
+            raise ValueError(f"odor {util.format_odor(o)} has pin: {pin!r}, which is "
+                f'not one of the available valve pins {available_valve_pins}'
+            )
+
+        i = next(i for i, mo in enumerate(manifold_odors) if common.odors_equal(o, mo))
+        if fixed_pins[i] not in (None, pin):
+            raise ValueError(f'odor {util.format_odor(o)} listed with different pins '
+                f'({fixed_pins[i]} and {pin})'
+            )
+        fixed_pins[i] = pin
+
+    pinned = [p for p in fixed_pins if p is not None]
+    if len(pinned) != len(set(pinned)):
+        dupes = sorted({p for p in pinned if pinned.count(p) > 1})
+        raise ValueError(f'pins {dupes} were each given to more than one odor')
+
     if n_odors > len(available_valve_pins):
         if have_air_mixes:
             raise NotImplementedError('air_mix entries currently only supported if '
@@ -242,6 +285,20 @@ def make_config_dict(generator_config_yaml_dict):
 
         return generated_config_dicts
 
+    # (pins are recorded in pins2odors keys, so not also in the odors there)
+    manifold_odors = [without_pin(o) for o in manifold_odors]
+    if co2_odor is not None:
+        co2_odor = without_pin(co2_odor)
+
+    def assign_pins(candidate_pins: List[int]) -> List[int]:
+        """Returns a pin for each of `manifold_odors`, keeping any fixed pins.
+
+        Others are a random sample of `candidate_pins` not already fixed.
+        """
+        free_pins = [p for p in candidate_pins if p not in pinned]
+        random_pins = iter(random.sample(free_pins, n_odors - len(pinned)))
+        return [p if p is not None else next(random_pins) for p in fixed_pins]
+
     fit_into_one_manifold_if_possible = data.get('fit_into_one_manifold_if_possible',
         True
     )
@@ -264,11 +321,12 @@ def make_config_dict(generator_config_yaml_dict):
         # even CO2 counts here if compensate_co2_flow=True (even though it's delivered
         # by a separate valve, with its own dedicated pin), b/c we will still need the
         # dummy valve to take up an odor slot
-        groups_that_could_fit_all = [g for g in pin_groups if (len(g) >= n_odors)]
+        groups_that_could_fit_all = [g for g in pin_groups
+            if len(g) >= n_odors and set(pinned) <= g
+        ]
         if len(groups_that_could_fit_all) > 0:
             group_to_use = random.choice(groups_that_could_fit_all)
-            # (random.sample no longer accepts sets, as of Python 3.11)
-            odor_pins = random.sample(sorted(group_to_use), n_odors)
+            odor_pins = assign_pins(sorted(group_to_use))
 
     if have_air_mixes:
         # each element of this should be a list of aliases (only for components that
@@ -311,10 +369,12 @@ def make_config_dict(generator_config_yaml_dict):
         # (not possible on 2 manifolds) (otherwise, should have to be really
         # unlikely for it to not work in that many tries. could hardcode this higher
         # if needed.)
-        max_attempts = 500
+        #
+        # (nothing to re-try if all pins are fixed)
+        max_attempts = 500 if len(pinned) < n_odors else 1
         for i in range(max_attempts):
             # The means of generating the random odor vial <-> pin (valve) mapping.
-            curr_odor_pins = random.sample(available_valve_pins, n_odors)
+            curr_odor_pins = assign_pins(available_valve_pins)
 
             pins2odors = {p: o for p, o in zip(curr_odor_pins, manifold_odors)}
             if not have_air_mixes or mix_components_on_diff_manifolds(pins2odors):
@@ -327,6 +387,9 @@ def make_config_dict(generator_config_yaml_dict):
                 'components on different manifolds. most likely mix combinations '
                 'specified can not all be presented on this number of manifolds '
                 f'({n_manifolds}). re-trying could fix if you were really unlucky.'
+                + (' fixed odor pins may also put components of a mix on the same '
+                    'manifold.' if len(pinned) > 0 else ''
+                )
             )
     else:
         # The YAML dump downstream (which SHOULD include this data) should sort the
