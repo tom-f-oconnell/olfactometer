@@ -220,9 +220,16 @@ def make_config_dict(generator_config_yaml_dict):
             continue
 
         if type(pin) is not int or pin not in available_valve_pins:
-            raise ValueError(f"odor {util.format_odor(o)} has pin: {pin!r}, which is "
-                f'not one of the available valve pins {available_valve_pins}'
+            msg = (f"odor {util.format_odor(o)} has pin: {pin!r}, which is not one of "
+                f'the available valve pins {available_valve_pins}'
             )
+            if is_co2(o):
+                msg += ('. with compensate_co2_flow=True (the default), pin on CO2 sets '
+                    'its "dummy" valve (left disconnected, opened with the CO2 valve to '
+                    'keep total flow the same), which must be on an odor manifold. CO2 '
+                    f'itself is always delivered by co2_pin ({co2_pin}).'
+                )
+            raise ValueError(msg)
 
         i = next(i for i, mo in enumerate(manifold_odors) if common.odors_equal(o, mo))
         if fixed_pins[i] not in (None, pin):

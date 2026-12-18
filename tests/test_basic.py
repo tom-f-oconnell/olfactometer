@@ -127,3 +127,15 @@ def test_uncompensated_co2_pin():
         generate([{'name': 'CO2', 'pin': 3}], hardware=hardware,
             compensate_co2_flow=False
         )
+
+
+def test_compensated_co2_pin():
+    hardware = {**HARDWARE, 'co2_pin': 12}
+    pins2odors = generate([{'name': 'CO2', 'pin': 5}, {'name': 'a'}],
+        hardware=hardware
+    )['pins2odors']
+    assert pins2odors[12]['name'] == 'CO2'
+    assert pins2odors[5]['name'] != 'CO2'
+
+    with pytest.raises(ValueError, match='dummy'):
+        generate([{'name': 'CO2', 'pin': 12}], hardware=hardware)
