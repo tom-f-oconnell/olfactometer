@@ -2,16 +2,21 @@
 Functions for loading / saving configuration.
 """
 
+import ast
+import difflib
+from functools import lru_cache
 import glob
 from datetime import datetime
 import json
 import os
+import re
 import shutil
 from os.path import split, join, isdir, isfile, splitext, exists
 import sys
 import tempfile
 from pprint import pformat
-from typing import Union, Sequence, Dict, Any
+from typing import Union, Sequence, Dict, Any, FrozenSet, Iterator, Tuple
+import warnings
 
 # A parsed config (one run's, a generator's input, or a hardware config).
 ConfigDict = Dict[str, Any]
@@ -140,7 +145,113 @@ def load_hardware_config(hardware_config=None):
         hardware_yaml_dict = yaml.safe_load(f)
 
     validate_hardware_dict(hardware_yaml_dict)
+    warn_mistyped_keys(hardware_yaml_dict, path)
     return hardware_yaml_dict
+
+
+_package_dir = os.path.dirname(os.path.abspath(__file__))
+_key_re = re.compile(r'[A-Za-z_][A-Za-z0-9_]*')
+
+@lru_cache()
+def _known_keys(source_paths: Tuple[str, ...]
+    ) -> Tuple[FrozenSet[str], Tuple[re.Pattern, ...], Tuple[re.Pattern, ...]]:
+    """Returns keys the code in the given Python files could read from a config.
+
+    Config keys are not otherwise listed in one place, so this returns:
+    - all identifier-like string literals in the files
+    - patterns for keys built from parts (e.g. f'group{n}_balance_pin')
+    - patterns for prefixes (e.g. 'odor_flow_controller_', or
+      f'group{n}_flow_controller_'), which should be followed by another key above
+    """
+    keys = set()
+    patterns = set()
+    prefixes = set()
+    for path in source_paths:
+        with open(path, encoding='utf-8') as f:
+            tree = ast.parse(f.read())
+
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Constant) and type(node.value) is str:
+                if not _key_re.fullmatch(node.value):
+                    continue
+
+                keys.add(node.value)
+                if node.value.endswith('_') and not node.value.startswith('_'):
+                    prefixes.add(re.escape(node.value))
+
+            elif isinstance(node, ast.JoinedStr):
+                parts = [v.value if isinstance(v, ast.Constant) else None
+                    for v in node.values
+                ]
+                literal = ''.join(p for p in parts if p is not None)
+                if len(literal) < 4 or not all(p is None or re.fullmatch(r'\w+', p)
+                    for p in parts):
+                    continue
+
+                pattern = ''.join(r'\w+' if p is None else re.escape(p) for p in parts)
+                (prefixes if literal.endswith('_') else patterns).add(pattern)
+
+    return (frozenset(keys), tuple(re.compile(p) for p in sorted(patterns)),
+        tuple(re.compile(p) for p in sorted(prefixes))
+    )
+
+
+def _config_keys(config: Any, prefix: str = '') -> Iterator[Tuple[str, str]]:
+    """Yields (key, where) for keys of all dicts in `config`, however nested."""
+    if isinstance(config, dict):
+        for k, v in config.items():
+            where = f'{prefix}.{k}' if prefix else str(k)
+            if type(k) is str:
+                yield k, where
+            yield from _config_keys(v, where)
+
+    elif isinstance(config, list):
+        for i, v in enumerate(config):
+            yield from _config_keys(v, f'{prefix}[{i}]')
+
+
+def warn_mistyped_keys(config: ConfigDict, config_name: str,
+    extra_sources: Sequence[str] = ()) -> None:
+    """Warns about keys (at any level) that the code does not use, but which are close
+    to keys that it does, as they are probably mistyped.
+
+    Other unknown keys are not mentioned (they may be extra metadata, e.g. on odors).
+
+    Args:
+        config: dict loaded from a generator input or hardware config.
+        config_name: path of the config (or similar), for the warning.
+        extra_sources: paths of other Python files reading the config (e.g. a generator
+            outside this package), whose string literals are also known keys.
+    """
+    sources = sorted(glob.glob(join(_package_dir, '*.py')) +
+        glob.glob(join(_package_dir, 'generators', '*.py'))
+    )
+    sources = tuple(p for p in sources if not p.endswith('_pb2.py')) + tuple(
+        os.path.abspath(p) for p in extra_sources
+    )
+    known, patterns, prefixes = _known_keys(sources)
+
+    def close_matches(key):
+        # (not suggesting prefixes alone)
+        return [c for c in difflib.get_close_matches(key, known, n=4, cutoff=0.8)
+            if not c.endswith('_')
+        ]
+
+    for key, where in _config_keys(config):
+        if key in known or any(p.fullmatch(key) for p in patterns):
+            continue
+
+        prefix_ends = [m.end() for m in (p.match(key) for p in prefixes) if m]
+        if any(key[i:] in known for i in prefix_ends):
+            continue
+
+        close = [key[:i] + c for i in prefix_ends for c in close_matches(key[i:])]
+        close += close_matches(key)
+        if close:
+            suggestions = ' or '.join(repr(c) for c in close[:3])
+            warnings.warn(f"{config_name}: key {where!r} is not used. did you mean "
+                f'{suggestions}?'
+            )
 
 
 def load_dict(config_dict, message=None):

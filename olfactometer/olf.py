@@ -248,6 +248,12 @@ def preprocess_config_if_needed(config: Union[str, ConfigDict], hardware_config=
         pprint(generator_yaml_dict)
         print()
 
+    generator = generator_yaml_dict['generator']
+    config_io.warn_mistyped_keys(generator_yaml_dict,
+        config if type(config) is str else 'config',
+        extra_sources=[generator] if generator.endswith('.py') else []
+    )
+
     # Now assuming that if we are using a generator, we also must be using a separate
     # hardware configuration.
 
