@@ -31,6 +31,16 @@ class FakeBoard(FakeArduino):
             self.sent_version = True
             from olfactometer import upload
             return f'{upload.firmware_version("arduino:avr:mega")}\n'.encode()
+
+        # (as the firmware prints at each trial's start, with its \r\n line ending)
+        if getattr(self, 'start_s', None) is not None:
+            index = self._trial()[0]
+            if index != getattr(self, 'printed_trial', None) and index < len(
+                self.pin_sequence.pin_groups):
+
+                self.printed_trial = index
+                pins = ','.join(str(p) for p in self.pin_sequence.pin_groups[index].pins)
+                return f'trial: {index + 1}, pin(s): {pins}\r\n'.encode()
         return super().readline()
 
 

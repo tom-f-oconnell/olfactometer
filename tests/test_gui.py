@@ -128,6 +128,30 @@ def test_stop_while_waiting(child):
     assert c.proc.wait(timeout=30) == 130
 
 
+def test_board_lines_without_carriage_returns(tmp_path):
+    """The board's \\r\\n line endings, printed as is, became \\r\\r\\n on Windows, which
+    the GUI shows as an extra blank line after each trial.
+    """
+    config = tmp_path / 'experiment.yaml'
+    config.write_text(yaml.dump({
+        'settings': {'timing': {'pre_pulse_us': 50000, 'pulse_us': 50000,
+            'post_pulse_us': 50000
+        }},
+        'pin_sequence': {'pin_groups': [{'pins': [3]}, {'pins': [4, 5]}]},
+    }))
+    env = {**os.environ, status.GUI_CHILD_ENVVAR: '1', 'OLFACTOMETER_NO_CLIPBOARD': '1'}
+    port = 'COM99' if sys.platform == 'win32' else os.devnull
+    out = subprocess.run([sys.executable, FAKE_CHILD, 'olf', str(config), '-p', port,
+        '-f', 'arduino:avr:mega'], cwd=tmp_path, env=env, input=b'start\n',
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60
+    ).stdout
+    if sys.platform == 'win32':
+        out = out.replace(b'\r\n', b'\n')
+    assert b'trial: 1, pin(s): 3\n' in out
+    assert b'trial: 2, pin(s): 4,5\n' in out
+    assert b'\r' not in out
+
+
 def test_option_args():
     gui = pytest.importorskip('olfactometer.gui')
     assert gui.option_args([('-b', True), ('-c', False), ('-i', ' 3,4 '),

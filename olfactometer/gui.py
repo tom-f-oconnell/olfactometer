@@ -27,6 +27,100 @@ AUTO_BOARD = 'Find automatically'
 DEFAULT_HARDWARE = '(default)'
 
 
+# Dark theme (the setups are often used in the dark).
+COLORS = {
+    'bg': '#2b2d30',
+    'field': '#1e1f22',
+    'fg': '#d8d8d8',
+    'muted': '#9a9a9a',
+    'disabled': '#6e7074',
+    'border': '#4a4d52',
+    'button': '#3a3d41',
+    'button_active': '#4a4e54',
+    'select': '#2f5d8a',
+    'accent': '#4a88c7',
+    'banner': '#4a3f14',
+    'banner_fg': '#f2e3a6',
+    'tooltip': '#3b3d2e',
+    'error': '#ff7b7b',
+}
+
+
+def apply_theme(root):
+    """Applies the dark theme to `root` and every widget made after."""
+    c = COLORS
+    style = ttk.Style(root)
+    # (the built-in theme whose colors can all be set, on every platform)
+    style.theme_use('clam')
+
+    style.configure('.', background=c['bg'], foreground=c['fg'], fieldbackground=
+        c['field'], bordercolor=c['border'], darkcolor=c['bg'], lightcolor=c['bg'],
+        troughcolor=c['field'], selectbackground=c['select'], selectforeground=c['fg'],
+        insertcolor=c['fg'], arrowcolor=c['fg'], focuscolor=c['accent']
+    )
+    style.map('.', foreground=[('disabled', c['disabled'])])
+    style.configure('TButton', background=c['button'], bordercolor=c['border'],
+        lightcolor=c['button'], darkcolor=c['button']
+    )
+    style.map('TButton', background=[('disabled', c['bg']), ('pressed', c['select']),
+        ('active', c['button_active'])], lightcolor=[('active', c['button_active'])],
+        darkcolor=[('active', c['button_active'])]
+    )
+    for name in ('TCheckbutton', 'TRadiobutton'):
+        style.configure(name, indicatorbackground=c['field'], indicatorforeground=
+            c['fg'], upperbordercolor=c['border'], lowerbordercolor=c['border']
+        )
+        style.map(name, background=[('active', c['bg'])], indicatorbackground=[
+            ('disabled', c['bg']), ('pressed', c['button_active'])
+        ])
+    style.configure('TEntry', fieldbackground=c['field'])
+    style.map('TEntry', fieldbackground=[('readonly', c['bg']), ('disabled', c['bg'])])
+    style.configure('TCombobox', fieldbackground=c['field'], background=c['button'])
+    style.map('TCombobox', fieldbackground=[('readonly', c['field']), ('disabled',
+        c['bg'])], background=[('active', c['button_active'])], selectbackground=[
+        ('!focus', c['field'])]
+    )
+    style.configure('TLabelframe', bordercolor=c['border'])
+    style.configure('TLabelframe.Label', foreground=c['fg'])
+    style.configure('TNotebook', bordercolor=c['border'])
+    style.configure('TNotebook.Tab', background=c['button'], bordercolor=c['border'],
+        lightcolor=c['button'], padding=(10, 3)
+    )
+    style.map('TNotebook.Tab', background=[('selected', c['bg']), ('active',
+        c['button_active'])], lightcolor=[('selected', c['bg'])]
+    )
+    style.configure('Treeview', background=c['field'], fieldbackground=c['field'])
+    style.map('Treeview', background=[('selected', c['select'])])
+    style.configure('Treeview.Heading', background=c['button'], bordercolor=
+        c['border']
+    )
+    style.map('Treeview.Heading', background=[('active', c['button_active'])])
+    style.configure('TProgressbar', background=c['accent'], bordercolor=c['border'],
+        lightcolor=c['accent'], darkcolor=c['accent']
+    )
+    style.configure('Vertical.TScrollbar', background=c['button'], arrowcolor=c['fg'])
+    style.configure('Tooltip.TLabel', background=c['tooltip'], foreground=c['fg'],
+        bordercolor=c['border']
+    )
+
+    # (plain tk widgets: text boxes, combobox lists, dialogs, file dialogs on Linux)
+    root.configure(background=c['bg'])
+    for pattern, value in (('*Background', c['bg']), ('*Foreground', c['fg']),
+        ('*Text.background', c['field']), ('*Text.insertBackground', c['fg']),
+        ('*Listbox.background', c['field']), ('*Entry.background', c['field']),
+        ('*Entry.insertBackground', c['fg']), ('*selectBackground', c['select']),
+        ('*selectForeground', c['fg']), ('*activeBackground', c['button_active']),
+        ('*activeForeground', c['fg']), ('*highlightBackground', c['bg']),
+        ('*highlightColor', c['border']), ('*troughColor', c['field']),
+        ('*disabledForeground', c['disabled']),
+        ('*TCombobox*Listbox.background', c['field']),
+        ('*TCombobox*Listbox.foreground', c['fg']),
+        ('*TCombobox*Listbox.selectBackground', c['select']),
+        ('*TCombobox*Listbox.selectForeground', c['fg'])):
+
+        root.option_add(pattern, value)
+
+
 def is_default_hardware(choice):
     """Returns whether `choice` (in the hardware config menu) means the default."""
     return not choice.strip() or choice.strip().startswith(DEFAULT_HARDWARE[:-1])
@@ -246,7 +340,7 @@ class Tooltip:
         self.tip = tk.Toplevel(self.widget)
         self.tip.wm_overrideredirect(True)
         self.tip.wm_geometry(f'+{tip_x}+{tip_y}')
-        ttk.Label(self.tip, text=self.text, background='#ffffe0', relief='solid',
+        ttk.Label(self.tip, text=self.text, style='Tooltip.TLabel', relief='solid',
             borderwidth=1, wraplength=360, padding=4
         ).pack()
         self.check_pointer()
@@ -313,6 +407,7 @@ class App:
         self.hardware_timing = False
         self.running_label = ''
 
+        apply_theme(root)
         root.title(TITLE)
         root.minsize(760, 600)
         # (fixed, so the window doesn't resize as status text changes)
@@ -373,14 +468,15 @@ class App:
 
     def build_banner(self):
         # (shown above everything else, only while there is something to show)
-        self.banner = tk.Frame(self.root, background='#fff3c4')
+        self.banner = tk.Frame(self.root, background=COLORS['banner'])
         self.banner_items = dict()
 
     def show_banner_item(self, key, text, button_text, command):
         self.hide_banner_item(key)
-        row = tk.Frame(self.banner, background='#fff3c4')
+        row = tk.Frame(self.banner, background=COLORS['banner'])
         row.pack(fill='x', padx=6, pady=2)
-        tk.Label(row, text=text, background='#fff3c4', anchor='w', justify='left',
+        tk.Label(row, text=text, background=COLORS['banner'], foreground=
+            COLORS['banner_fg'], anchor='w', justify='left',
             wraplength=760).pack(side='left', fill='x', expand=True
         )
         ttk.Button(row, text=button_text, command=command).pack(side='right')
@@ -794,8 +890,8 @@ class App:
             wrap='word'
         )
         self.log.pack(fill='both', expand=True)
-        self.log.tag_configure('error', foreground='#b00020')
-        self.log.tag_configure('note', foreground='#555555')
+        self.log.tag_configure('error', foreground=COLORS['error'])
+        self.log.tag_configure('note', foreground=COLORS['muted'])
 
     # Helpers ----------------------------------------------------------------------
 

@@ -815,7 +815,9 @@ def run(config, port=None, fqbn=None, do_upload=False, timeout_s=2.0,
                     # cause way i'm doing it in !follow_hardware_timing case
                     # relies on the known timing info.
                     if pins2odors is None or settings.follow_hardware_timing:
-                        print(line, end='')
+                        # (without the board's \r, which Windows would print as
+                        # \r\r\n, shown as an extra blank line in the GUI)
+                        print(line.rstrip('\r\n'))
 
                     if line.strip() == 'Finished':
                         finish_time_s = time.time()
