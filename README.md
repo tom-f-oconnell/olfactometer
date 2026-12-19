@@ -63,6 +63,8 @@ The **Valves**, **Lines** and **Firmware & info** tabs run the commands below
 (`olf-test-valves`, `olf-line-pressures`, ...). Leave a box blank to use the default.
 **Create desktop shortcut** (on **Firmware & info**) makes the icon again, e.g. after
 installing with `pip` instead of the installer (or run `olf-gui --create-shortcut`).
+From a git checkout it is named **Olfactometer (dev)** (from another `pip` install,
+**Olfactometer (pip)**), so it does not replace the installed app's icon.
 
 
 ### Main commands
