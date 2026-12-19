@@ -5,7 +5,7 @@ Utility functions shared by one or more config generators.
 import warnings
 from typing import Dict, Optional, Tuple, List
 
-from olfactometer import validation, pressure, delay
+from olfactometer import validation, pressure, delay, valve_current
 from olfactometer.olf import ConfigDict
 
 
@@ -85,7 +85,10 @@ recording_indicator_pin_key = 'recording_indicator_pin'
 # preprocessed.
 hardware_specific_keys = (
     single_manifold_specific_keys + two_manifold_specific_keys +
-    [timing_output_pin_key, recording_indicator_pin_key] + [pressure.sensor_pin_key, pressure.sensor_max_psi_key, delay.odor_delay_key]
+    [timing_output_pin_key, recording_indicator_pin_key] + [pressure.sensor_pin_key, pressure.sensor_max_psi_key, delay.odor_delay_key] +
+    [valve_current.check_key, valve_current.supply_volts_key,
+        valve_current.valve_watts_key
+    ]
 )
 
 def validate_nonvalve_pins(data,
@@ -136,6 +139,7 @@ def parse_common_settings(data, generated_config_dict=None):
     settings_dict[recording_indicator_pin_key] = data.get(recording_indicator_pin_key, 0)
 
     pressure.add_sensor_settings(data, generated_config_dict)
+    valve_current.add_settings(data, generated_config_dict)
 
 
     return generated_config_dict

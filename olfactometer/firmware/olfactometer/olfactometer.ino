@@ -8,6 +8,10 @@
 // to enable debug prints, compiling yourself with some other build system.
 //#define DEBUG_PRINTS
 
+// NOTE: DRIVER_BOARD is defined by ./upload.py when building for the mixing-olfactometer
+// driver board (found by its USB serial number), which adds code for its extra hardware.
+//#define DRIVER_BOARD
+
 #ifdef OLFACTOMETER_VERSION_STR
 // Since I couldn't figure out any combination of single / double quotes /
 // escape characters that would let me set an arbitrary string in arduino-cli
@@ -133,7 +137,17 @@ uint8_t recording_indicator_pin = 0;
 uint8_t pressure_pin = 0;
 
 
+#ifdef DRIVER_BOARD
+// What all the valves draw together: 4 V per A (so ~23 counts for one 24 V, 0.67 W
+// valve). See mixing-olfactometer/electronics/README.md, "The valves' current".
+const uint8_t valve_current_pin = A2;
+// How long after valves switch on to read it (it follows the current within ~1 ms).
+const unsigned long CURRENT_SETTLE_US = 5000;
+
+uint8_t reserved_pins[] = {0, 1, valve_current_pin};
+#else
 uint8_t reserved_pins[] = {0, 1};
+#endif
 
 bool pin_is_reserved(uint8_t pin) {
     if (balance_pin && pin == balance_pin) {
@@ -334,6 +348,27 @@ void busy_wait_us_and_trace_pressure(unsigned long interval_us, uint16_t trial,
     busy_wait_us(interval_us);
 }
 
+#ifdef DRIVER_BOARD
+uint16_t current_before = 0;
+
+// Waits until CURRENT_SETTLE_US after valves switched on, and prints
+// "current: <trial> <reading with valves off> <reading with them on>". Nothing if they
+// stay on for less than twice that.
+void measure_valve_current(uint16_t trial, unsigned long on_us) {
+    if (on_us < 2 * CURRENT_SETTLE_US) {
+        return;
+    }
+    while (micros() - last_change_us < CURRENT_SETTLE_US);
+    uint16_t x = analogRead(valve_current_pin);
+    Serial.print("current: ");
+    Serial.print(trial);
+    Serial.print(" ");
+    Serial.print(current_before);
+    Serial.print(" ");
+    Serial.println(x);
+}
+#endif
+
 void run_sequence() {
     if (recording_indicator_pin) {
         digitalWrite(recording_indicator_pin, HIGH);
@@ -367,6 +402,11 @@ void run_sequence() {
 
         print_trial_status(i + 1, &group);
 
+        #ifdef DRIVER_BOARD
+        // Valves have been off since the last trial's pulse.
+        current_before = analogRead(valve_current_pin);
+        #endif
+
         if (tracing) {
             busy_wait_us_and_trace_pressure(pre_pulse_us, i + 1, 0);
         } else {
@@ -378,6 +418,11 @@ void run_sequence() {
             // May often exceed pulse_us by up to about one of these cycles.
             while (micros() - pulse_start_us < pulse_us) {
                 digital_write_pin_group_balance_and_timing(&group, HIGH);
+                #ifdef DRIVER_BOARD
+                if (micros() - pulse_start_us < pulse_train_on_us) {
+                    measure_valve_current(i + 1, pulse_train_on_us);
+                }
+                #endif
                 busy_wait_us(pulse_train_on_us);
                 digital_write_pin_group_balance_and_timing(&group, LOW);
                 busy_wait_us(pulse_train_off_us);
@@ -385,8 +430,12 @@ void run_sequence() {
         } else {
             digital_write_pin_group_balance_and_timing(&group, HIGH);
             if (tracing) {
+                // (not measuring current, which would leave a gap in the trace)
                 busy_wait_us_and_trace_pressure(pulse_us, i + 1, 1);
             } else {
+                #ifdef DRIVER_BOARD
+                measure_valve_current(i + 1, pulse_us);
+                #endif
                 busy_wait_us_and_measure_pressure(pulse_us, i + 1, true);
             }
             digital_write_pin_group_balance_and_timing(&group, LOW);

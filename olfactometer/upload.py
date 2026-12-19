@@ -146,6 +146,12 @@ def _natural_key(s):
     return [int(x) if x.isdigit() else x for x in re.split(r'(\d+)', s)]
 
 
+def is_driver_board_port(port):
+    """Returns whether `port` is the valve controller (port A) of a driver board.
+    """
+    return any(_same_port(port, p) for p in driver_board_ports())
+
+
 def driver_board_ports(any_serial=False):
     """Returns ports of each connected driver board's valve controller (its port A).
 
@@ -381,18 +387,22 @@ FIRMWARE_SOURCE_GLOBS = ('olf.proto', 'olf.options', 'firmware/olfactometer/*',
 PREBUILT_DIR = join(THIS_PACKAGE_DIR, 'firmware', 'prebuilt')
 # Boards CI builds firmware for, and stk500v2 can upload to.
 PREBUILT_FQBNS = ('arduino:avr:mega',)
+# (fqbn, driver_board) of each prebuilt .hex. The driver board's valve controller is a
+# Mega, with code for the board's extra hardware compiled in (-DDRIVER_BOARD).
+PREBUILT_VARIANTS = (('arduino:avr:mega', False), (DRIVER_BOARD_FQBN, True))
 
 
 def _canonical_fqbn(fqbn):
     return ':'.join(fqbn.split(':')[:3])
 
 
-def firmware_version(fqbn, arduino_debug_prints=False):
+def firmware_version(fqbn, arduino_debug_prints=False, driver_board=False):
     """Returns str identifying firmware built from the current sources, for a board.
 
     A hash of the firmware sources (line endings normalized, so a Windows git checkout
     matches), the board, and build flags. It is compiled into the firmware, which
-    prints it on reset, so `olf` can tell whether the firmware needs uploading.
+    prints it on reset, so `olf` can tell whether the firmware needs uploading (e.g. a
+    Mega's firmware on a driver board, or the reverse).
     """
     h = hashlib.sha256()
     paths = sorted({p for g in FIRMWARE_SOURCE_GLOBS
@@ -407,12 +417,16 @@ def firmware_version(fqbn, arduino_debug_prints=False):
     h.update(_canonical_fqbn(fqbn).encode())
     if arduino_debug_prints:
         h.update(b'\0DEBUG_PRINTS')
+    if driver_board:
+        h.update(b'\0DRIVER_BOARD')
 
     return h.hexdigest()[:16]
 
 
-def prebuilt_hex_path(fqbn, version):
-    return join(PREBUILT_DIR, f"{_canonical_fqbn(fqbn).replace(':', '_')}-{version}.hex")
+def prebuilt_hex_path(fqbn, version, driver_board=False):
+    # '_driver' before the '-', so the Mega's glob for old versions does not match these.
+    name = _canonical_fqbn(fqbn).replace(':', '_') + ('_driver' if driver_board else '')
+    return join(PREBUILT_DIR, f'{name}-{version}.hex')
 
 
 def arduino_cli_available():
@@ -421,10 +435,11 @@ def arduino_cli_available():
 
 def compile_and_upload(sketch_dir, arduino_lib_dir, build_root, fqbn, port=None,
     output_dir=None, show_properties=False, arduino_debug_prints=False,
-    verbose=False):
+    driver_board=False, verbose=False):
     """Compiles the sketch with arduino-cli, and uploads it if `port` is passed.
 
     If `output_dir` is passed, the compiled .hex (and other outputs) are saved there.
+    With `driver_board=True`, compiles in the code for the driver board's hardware.
     """
     # Needs to be absolute
     build_path = join(build_root, 'build')
@@ -443,11 +458,13 @@ def compile_and_upload(sketch_dir, arduino_lib_dir, build_root, fqbn, port=None,
     if show_properties:
         cmd += ' --show-properties'
 
-    version = firmware_version(fqbn, arduino_debug_prints)
-    print(f'Firmware version: {version}')
+    version = firmware_version(fqbn, arduino_debug_prints, driver_board)
+    print(f"Firmware version: {version}{' (driver board)' if driver_board else ''}")
     extra_flags = f'-DOLFACTOMETER_VERSION_STR={version}'
     if arduino_debug_prints:
         extra_flags += ' -DDEBUG_PRINTS'
+    if driver_board:
+        extra_flags += ' -DDRIVER_BOARD'
 
     # https://github.com/arduino/arduino-cli/issues/210 warns that this can override
     # similar flags specified in boards.txt (not an issue for the boards used so far).
@@ -474,12 +491,17 @@ def compile_and_upload(sketch_dir, arduino_lib_dir, build_root, fqbn, port=None,
 
 def main(port=None, fqbn=None, dry_run=False, show_properties=False,
     arduino_debug_prints=False, build_root=None, use_symlinks=True, output_dir=None,
-    verbose=False):
+    driver_board=None, verbose=False):
     """Compiles the firmware with arduino-cli, and uploads it unless `dry_run`.
+
+    `driver_board=None` builds for a driver board if `port` (as found, if not passed)
+    is one.
     """
     port, fqbn = get_port_and_fqbn(port=port, fqbn=fqbn,
         will_upload=not (dry_run or show_properties)
     )
+    if driver_board is None:
+        driver_board = port is not None and is_driver_board_port(port)
 
     with tempfile.TemporaryDirectory() as tmp_root:
         build_root = tmp_root if build_root is None else abspath(build_root)
@@ -492,16 +514,17 @@ def main(port=None, fqbn=None, dry_run=False, show_properties=False,
         compile_and_upload(sketch_dir, arduino_lib_dir, build_root, fqbn,
             port=None if dry_run else port, output_dir=output_dir,
             show_properties=show_properties,
-            arduino_debug_prints=arduino_debug_prints, verbose=verbose
+            arduino_debug_prints=arduino_debug_prints, driver_board=driver_board,
+            verbose=verbose
         )
 
 
-def build_hex(fqbn, hex_path, verbose=False):
+def build_hex(fqbn, hex_path, driver_board=False, verbose=False):
     """Compiles the firmware for `fqbn` with arduino-cli, and saves its .hex.
     """
     with tempfile.TemporaryDirectory() as output_dir:
         main(fqbn=fqbn, dry_run=True, use_symlinks=False, output_dir=output_dir,
-            verbose=verbose
+            driver_board=driver_board, verbose=verbose
         )
         hexes = [f for f in glob.glob(join(output_dir, '*.hex'))
             if 'with_bootloader' not in f
@@ -512,18 +535,20 @@ def build_hex(fqbn, hex_path, verbose=False):
 
 
 def build_prebuilt(verbose=False):
-    """Builds a .hex for each of PREBUILT_FQBNS, unless one for the current sources
+    """Builds a .hex for each of PREBUILT_VARIANTS, unless one for the current sources
     already exists, and removes the old ones. Returns list of paths written.
     """
     written = []
-    for fqbn in PREBUILT_FQBNS:
-        hex_path = prebuilt_hex_path(fqbn, firmware_version(fqbn))
+    for fqbn, driver_board in PREBUILT_VARIANTS:
+        hex_path = prebuilt_hex_path(fqbn,
+            firmware_version(fqbn, driver_board=driver_board), driver_board
+        )
         if exists(hex_path):
             print(f'{hex_path} is current')
             continue
 
-        build_hex(fqbn, hex_path, verbose=verbose)
-        for old in glob.glob(prebuilt_hex_path(fqbn, '*')):
+        build_hex(fqbn, hex_path, driver_board=driver_board, verbose=verbose)
+        for old in glob.glob(prebuilt_hex_path(fqbn, '*', driver_board)):
             if old != hex_path:
                 os.remove(old)
         print(f'Wrote {hex_path}')
@@ -532,13 +557,20 @@ def build_prebuilt(verbose=False):
     return written
 
 
-def upload_firmware(port, fqbn, arduino_debug_prints=False, verbose=False):
+def upload_firmware(port, fqbn, arduino_debug_prints=False, driver_board=None,
+    verbose=False):
     """Uploads firmware for the current sources, prebuilt if available.
 
     Without a prebuilt .hex for the current sources (e.g. after changing the firmware,
-    until CI builds it), compiles with arduino-cli instead.
+    until CI builds it), compiles with arduino-cli instead. `driver_board=None` uploads
+    the driver board's firmware if `port` is one.
     """
-    hex_path = prebuilt_hex_path(fqbn, firmware_version(fqbn))
+    if driver_board is None:
+        driver_board = is_driver_board_port(port)
+
+    hex_path = prebuilt_hex_path(fqbn, firmware_version(fqbn, driver_board=driver_board),
+        driver_board
+    )
     if (not arduino_debug_prints and _canonical_fqbn(fqbn) in stk500v2.SUPPORTED_BOARDS
         and exists(hex_path)):
 
@@ -553,5 +585,5 @@ def upload_firmware(port, fqbn, arduino_debug_prints=False, verbose=False):
         )
 
     main(port=port, fqbn=fqbn, arduino_debug_prints=arduino_debug_prints,
-        verbose=verbose
+        driver_board=driver_board, verbose=verbose
     )

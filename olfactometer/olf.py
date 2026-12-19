@@ -22,7 +22,7 @@ import yaml
 from readchar import readkey, key
 
 from olfactometer import (config_io, util, upload, validation, flow, pressure, delay,
-    stk500v2, status
+    stk500v2, status, valve_current
 )
 from olfactometer import generators
 from olfactometer.generators import common
@@ -389,9 +389,11 @@ def connect(port, fqbn, check_version=True, timeout_s=2.0, verbose=False):
 
     Opening the port resets the board, after which the firmware prints its version.
     If that is not the version for the current sources (or nothing is printed), the
-    firmware is uploaded, unless `check_version=False`.
+    firmware is uploaded, unless `check_version=False`. A driver board (found by its
+    USB serial number) gets firmware with the code for its extra hardware.
     """
-    expected = upload.firmware_version(fqbn)
+    driver_board = upload.is_driver_board_port(port)
+    expected = upload.firmware_version(fqbn, driver_board=driver_board)
     for attempt in range(2):
         status.step(f'Connecting to the board on {port} (resetting it, and reading its '
             'firmware version)', timeout_s=timeout_s
@@ -412,7 +414,7 @@ def connect(port, fqbn, check_version=True, timeout_s=2.0, verbose=False):
             print(f'No response from board within {timeout_s:.1f}s. Uploading firmware.')
         else:
             print(f'Firmware version {version} is not current ({expected}). Uploading.')
-        upload.upload_firmware(port, fqbn, verbose=verbose)
+        upload.upload_firmware(port, fqbn, driver_board=driver_board, verbose=verbose)
 
     if version is None:
         raise RuntimeError(f'board did not respond within {timeout_s:.1f} seconds')
@@ -653,6 +655,13 @@ def run(config, port=None, fqbn=None, do_upload=False, timeout_s=2.0,
             use_flow_controllers=mfc_id2flow_controller is not None
         )
 
+    current_monitor = None
+    if valve_current.ValveCurrentMonitor.is_enabled(config_dict):
+        balance = [settings.balance_pin] if settings.balance_pin else []
+        current_monitor = valve_current.ValveCurrentMonitor(config_dict,
+            [util.get_trial_pins(pin_sequence, i) + balance for i in range(n_trials)]
+        )
+
     def handle_pressure(reading):
         if reading is None:
             return
@@ -793,6 +802,12 @@ def run(config, port=None, fqbn=None, do_upload=False, timeout_s=2.0,
                         ))
                         continue
 
+                    # (only from firmware built for the driver board)
+                    if line.startswith(valve_current.LINE_PREFIX):
+                        if current_monitor is not None:
+                            current_monitor.add_line(line)
+                        continue
+
                     if (trace_recorder is not None and
                         line.startswith(pressure.TRACE_PREFIX)):
 
@@ -822,6 +837,9 @@ def run(config, port=None, fqbn=None, do_upload=False, timeout_s=2.0,
 
         if pressure_monitor is not None:
             pressure_monitor.print_summary()
+
+        if current_monitor is not None:
+            current_monitor.print_summary()
 
         max_readline_s = max(readline_times)
         # Were all right around 0.1s last I measured

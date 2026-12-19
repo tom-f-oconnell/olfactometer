@@ -215,6 +215,7 @@ def test_firmware_version():
     assert upload.firmware_version('arduino:avr:mega:cpu=atmega2560') == v
     assert upload.firmware_version('arduino:avr:uno') != v
     assert upload.firmware_version('arduino:avr:mega', arduino_debug_prints=True) != v
+    assert upload.firmware_version('arduino:avr:mega', driver_board=True) != v
 
 
 def test_firmware_version_ignores_line_endings(tmp_path, monkeypatch):
@@ -254,9 +255,9 @@ def fake_firmware(monkeypatch):
     FakeFirmware.opened = 0
     uploads = []
 
-    def fake_upload(port, fqbn, verbose=False):
+    def fake_upload(port, fqbn, driver_board=False, verbose=False):
         uploads.append(port)
-        FakeFirmware.version = upload.firmware_version(fqbn)
+        FakeFirmware.version = upload.firmware_version(fqbn, driver_board=driver_board)
 
     monkeypatch.setattr(olf.serial, 'Serial', FakeFirmware)
     monkeypatch.setattr(olf.upload, 'upload_firmware', fake_upload)
@@ -274,6 +275,19 @@ def test_connect_current(fake_firmware):
     FakeFirmware.version = upload.firmware_version('arduino:avr:mega')
     olf.connect('x', 'arduino:avr:mega', timeout_s=0.2)
     assert fake_firmware == [] and FakeFirmware.opened == 1
+
+
+def test_connect_driver_board(fake_firmware, monkeypatch):
+    monkeypatch.setattr(upload, 'is_driver_board_port', lambda port: port == 'd')
+    # A plain Mega's firmware on a driver board is replaced, and the reverse.
+    FakeFirmware.version = upload.firmware_version('arduino:avr:mega')
+    olf.connect('d', 'arduino:avr:mega', timeout_s=0.2)
+    assert fake_firmware == ['d']
+    assert FakeFirmware.version == upload.firmware_version('arduino:avr:mega',
+        driver_board=True
+    )
+    olf.connect('x', 'arduino:avr:mega', timeout_s=0.2)
+    assert fake_firmware == ['d', 'x']
 
 
 def test_connect_no_check(fake_firmware):
@@ -322,3 +336,42 @@ def test_reset_on_error(monkeypatch):
     with olf._reset_on_error(ser):
         pass
     assert resets == [ser]
+
+
+def test_upload_firmware_driver_board_prebuilt(monkeypatch, tmp_path):
+    monkeypatch.setattr(upload, 'PREBUILT_DIR', str(tmp_path))
+    paths = {d: upload.prebuilt_hex_path('arduino:avr:mega',
+        upload.firmware_version('arduino:avr:mega', driver_board=d), d) for d in (0, 1)
+    }
+    assert paths[0] != paths[1]
+    for path in paths.values():
+        open(path, 'w').close()
+    calls = []
+    monkeypatch.setattr(stk500v2, 'upload', lambda port, path, **_: calls.append(path))
+    monkeypatch.setattr(upload, 'main', lambda **_: pytest.fail('compiled'))
+    monkeypatch.setattr(upload, 'is_driver_board_port', lambda port: port == 'd')
+
+    upload.upload_firmware('d', 'arduino:avr:mega')
+    upload.upload_firmware('x', 'arduino:avr:mega')
+    upload.upload_firmware('d', 'arduino:avr:mega', driver_board=False)
+    assert calls == [paths[1], paths[0], paths[0]]
+
+
+def test_build_prebuilt_both_variants(monkeypatch, tmp_path):
+    monkeypatch.setattr(upload, 'PREBUILT_DIR', str(tmp_path))
+    built = []
+
+    def fake_build(fqbn, hex_path, driver_board=False, verbose=False):
+        built.append(driver_board)
+        open(hex_path, 'w').close()
+
+    monkeypatch.setattr(upload, 'build_hex', fake_build)
+    old = [upload.prebuilt_hex_path('arduino:avr:mega', 'old', d) for d in (0, 1)]
+    for path in old:
+        open(path, 'w').close()
+
+    written = upload.build_prebuilt()
+    assert built == [False, True] and len(written) == 2
+    assert sorted(os.listdir(tmp_path)) == sorted(os.path.basename(p) for p in written)
+
+    assert upload.build_prebuilt() == []

@@ -574,6 +574,18 @@ def match_orifices_cli():
     )
 
 
+def _add_driver_board_args(parser):
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument('--driver-board', dest='driver_board', action='store_const',
+        const=True, default=None, help='firmware for the mixing-olfactometer driver '
+        'board (with code for its extra hardware). default: if the port is one (found '
+        'by its USB serial number)'
+    )
+    group.add_argument('--not-driver-board', dest='driver_board', action='store_const',
+        const=False, help='firmware for a plain Arduino, even on a driver board'
+    )
+
+
 def upload_cli():
     parser = argparse.ArgumentParser()
 
@@ -610,6 +622,7 @@ def upload_cli():
     parser.add_argument('-v', '--verbose', action='store_true',
         help='make arduino-cli compilation verbose'
     )
+    _add_driver_board_args(parser)
 
     kwargs = util.parse_args(parser)
     kwargs['use_symlinks'] = not kwargs.pop('no_symlink', False)
@@ -618,7 +631,9 @@ def upload_cli():
         kwargs['build_root'] or kwargs['arduino_debug_prints']):
 
         port, fqbn = upload.get_port_and_fqbn(port=kwargs['port'], fqbn=kwargs['fqbn'])
-        upload.upload_firmware(port, fqbn, verbose=kwargs['verbose'])
+        upload.upload_firmware(port, fqbn, driver_board=kwargs['driver_board'],
+            verbose=kwargs['verbose']
+        )
         return
 
     upload_main(**kwargs)
@@ -728,6 +743,9 @@ def version_str():
     parser.add_argument('-f', '--fqbn', default=upload.PREBUILT_FQBNS[0],
         help='board, as for arduino-cli -b/--fqbn (default: %(default)s)'
     )
+    parser.add_argument('--driver-board', action='store_true',
+        help='version of the firmware for the mixing-olfactometer driver board'
+    )
     args = parser.parse_args()
-    print(upload.firmware_version(args.fqbn))
+    print(upload.firmware_version(args.fqbn, driver_board=args.driver_board))
 

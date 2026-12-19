@@ -183,6 +183,24 @@ To use flow controller pressures regardless in the latter two commands, pass
 hardware timing.
 
 
+### Valve current (driver board)
+
+On the [mixing-olfactometer](https://github.com/ejhonglab/mixing-olfactometer) driver
+board, `olf` checks what the valves draw on each trial (5 ms into the pulse), warns the
+first time a valve draws nothing or far too much, and ends with the likely causes: a
+valve not plugged in, a short, a tripped fuse of one of the three valve drivers (outputs
+1-8, 9-16 or 17-24), or no valve supply. Optional, in the hardware config:
+```
+# For valves other than 24 V, 0.67 W (Clippard EV)
+valve_supply_volts: 24
+valve_watts: 0.67
+# If the board's bridge JP15 is closed (which bypasses the current sense)
+#valve_current_check: false
+```
+Not checked when following hardware timing, with `--pressure-trace`, or on pulses (or
+pulse train on periods) under 10 ms.
+
+
 ### Flow controllers on one port
 
 Flow controllers named by address (`*_flow_controller_address` in the hardware config)
@@ -400,6 +418,13 @@ reset. On each push to `master` that changes them, CI
 uploads itself (STK500v2, as `avrdude` would). Until then (or with local changes),
 `olf` compiles it with `arduino-cli`, if installed. `olf-upload` uploads without running
 anything (`-c` to compile instead of using prebuilt firmware).
+
+There are two builds of it: one for a plain Arduino, and one for the driver board
+(`-DDRIVER_BOARD`, with code for its extra hardware, such as the valve current check).
+CI builds both, and `olf` uploads the driver board's to any port it finds as a driver
+board (by its serial number), and the other to the rest. `olf-upload --driver-board` /
+`--not-driver-board` overrides that. Until a board's serial number is written, it gets
+the plain Arduino's firmware.
 
 The sketch can still be compiled and uploaded with `arduino-cli` or the Arduino IDE
 (`olf-upload -d -b <dir>` writes a sketch and libraries to `<dir>`). That firmware
