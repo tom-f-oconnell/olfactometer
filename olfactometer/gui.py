@@ -20,7 +20,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 from tkinter.scrolledtext import ScrolledText
 
-from olfactometer import THIS_PACKAGE_DIR, config_io, status, updates, util
+from olfactometer import THIS_PACKAGE_DIR, cli_tools, config_io, status, updates, util
 
 TITLE = 'Olfactometer'
 AUTO_BOARD = 'Find automatically'
@@ -684,7 +684,57 @@ class App:
             'program (and, optionally, hardware configs) to a USB drive. Plugging the '
             'drive into a computer without internet then offers the update there.'
         )
+        if cli_tools.supported():
+            self.build_cli_tools_box(tab)
         return tab
+
+    def build_cli_tools_box(self, tab):
+        box = ttk.LabelFrame(tab, text='Command line tools', padding=6)
+        box.pack(fill='x', pady=6)
+        try:
+            other = cli_tools.other_install()
+            using_app = cli_tools.using_app()
+        except OSError:
+            other, using_app = None, False
+
+        ttk.Label(box, text='Terminals opened from now on run olf, olf-upload, ... '
+            'from:').grid(row=0, column=0, columnspan=2, sticky='w'
+        )
+        self.cli_tools_var = tk.StringVar(value='app' if using_app else 'other')
+        app_button = ttk.Radiobutton(box, text='This app', value='app', variable=
+            self.cli_tools_var, command=self.switch_cli_tools
+        )
+        app_button.grid(row=1, column=0, sticky='w')
+        other_button = ttk.Radiobutton(box, text=f'The other install ({other[0]})' if
+            other else 'Another install (none found)', value='other', variable=
+            self.cli_tools_var, command=self.switch_cli_tools
+        )
+        other_button.grid(row=1, column=1, sticky='w', padx=6)
+
+        if other is None and not using_app:
+            for button in (app_button, other_button):
+                button.state(['disabled'])
+                Tooltip(button, 'No other install of the command line tools (e.g. a '
+                    'development one) was found in PATH, so there is nothing to switch '
+                    'between.'
+                )
+        elif other is not None and other[1]:
+            Tooltip(app_button, 'The other install is in the PATH of every user, so '
+                'this asks for admin rights, and puts this app\'s folder first in every '
+                'user\'s PATH (without them, only new Command Prompt windows use this '
+                'app\'s commands).'
+            )
+
+    def switch_cli_tools(self):
+        choice = self.cli_tools_var.get()
+        previous = 'other' if choice == 'app' else 'app'
+        work = cli_tools.use_app if choice == 'app' else cli_tools.use_other
+
+        def error(err):
+            self.cli_tools_var.set(previous)
+            messagebox.showerror(TITLE, f'Could not switch command line tools: {err}')
+
+        self.in_background(work, lambda text: messagebox.showinfo(TITLE, text), error)
 
     def build_status(self):
         frame = ttk.LabelFrame(self.root, text='Status', padding=6)
@@ -1476,6 +1526,10 @@ def main():
         sys.stdout = open(os.devnull, 'w')
     if sys.stderr is None:
         sys.stderr = open(os.devnull, 'w')
+
+    if len(sys.argv) > 1 and sys.argv[1] == '--cli-tools':
+        from olfactometer import cli_tools
+        raise SystemExit(cli_tools.main(sys.argv[2:]))
 
     if len(sys.argv) > 1 and sys.argv[1] == '--create-shortcut':
         from olfactometer import shortcut

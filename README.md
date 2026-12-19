@@ -66,6 +66,17 @@ installing with `pip` instead of the installer (or run `olf-gui --create-shortcu
 From a git checkout it is named **Olfactometer (dev)** (from another `pip` install,
 **Olfactometer (pip)**), so it does not replace the installed app's icon.
 
+### Command line tools from the app
+
+If the commands below (`olf`, ...) are already installed some other way (e.g. a
+development install), the installer offers to make terminals run the app's instead,
+and **Command line tools** (on **Firmware & info**, greyed out if there is no other
+install) switches between the two. The other install is left as it is: the app's
+commands are just put ahead of it in `PATH`, so this applies to terminals opened
+afterwards, not ones already open. On Windows, if the other install is in the system
+`PATH`, this asks for admin rights (without them, only new Command Prompt windows use
+the app's commands). On Linux, it adds a few lines to `~/.bashrc`.
+
 
 ### Main commands
 

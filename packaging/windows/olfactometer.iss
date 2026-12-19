@@ -40,10 +40,21 @@ Type: filesandordirs; Name: "{app}\_internal"
 Name: "{group}\Olfactometer"; Filename: "{app}\Olfactometer.exe"
 Name: "{userdesktop}\Olfactometer"; Filename: "{app}\Olfactometer.exe"; Tasks: desktopicon
 
+[UninstallDelete]
+; Links to olf-cli.exe for each command (see olfactometer/cli_tools.py)
+Type: files; Name: "{app}\olf*.exe"
+
 [Run]
+; (re)makes those links, and offers to use them instead of another install's commands
+Filename: "{app}\Olfactometer.exe"; Parameters: "--cli-tools links"; Flags: waituntilterminated; Check: WizardSilent
+Filename: "{app}\Olfactometer.exe"; Parameters: "--cli-tools ask"; Flags: waituntilterminated; Check: not WizardSilent
 Filename: "{app}\Olfactometer.exe"; Description: "Open Olfactometer now"; Flags: nowait postinstall skipifsilent
 ; Reopens it after an update from within it (which runs this silently)
 Filename: "{app}\Olfactometer.exe"; Flags: nowait; Check: WizardSilent
+
+[UninstallRun]
+; Takes this app's folder back out of PATH, if the "Command line tools" switch put it in
+Filename: "{app}\Olfactometer.exe"; Parameters: "--cli-tools off"; Flags: waituntilterminated; RunOnceId: "CliToolsOff"
 
 [Code]
 function GetModuleHandle(Name: String): Cardinal;

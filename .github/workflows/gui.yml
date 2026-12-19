@@ -143,6 +143,28 @@ jobs:
           $bmp.Save("$PWD\dist\screenshot-windows.png")
           Stop-Process -Name Olfactometer
 
+      # The links for each command (as in a terminal), and putting them first in the
+      # user's PATH ahead of another install's (a fake one here), and back.
+      - name: Test the command line tools
+        if: steps.firmware.outputs.current == 'true' && runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $dir = "$env:LOCALAPPDATA\Programs\Olfactometer"
+          & "$dir\olf-generators.exe"
+          if ($LASTEXITCODE -ne 0) { throw 'olf-generators.exe failed' }
+          $other = "$env:RUNNER_TEMP\other-olf"
+          New-Item -ItemType Directory -Force $other | Out-Null
+          Set-Content "$other\olf.cmd" '@echo other'
+          $before = [Environment]::GetEnvironmentVariable('Path', 'User')
+          [Environment]::SetEnvironmentVariable('Path', "$other;$before", 'User')
+          Start-Process "$dir\Olfactometer.exe" -ArgumentList '--cli-tools', 'on' -Wait
+          $path = [Environment]::GetEnvironmentVariable('Path', 'User')
+          if (-not $path.StartsWith("$dir;")) { throw "app not first in user PATH: $path" }
+          $p = Start-Process "$dir\Olfactometer.exe" -ArgumentList '--cli-tools', 'off' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "--cli-tools off failed ($($p.ExitCode))" }
+          $path = [Environment]::GetEnvironmentVariable('Path', 'User')
+          if ($path.Contains($dir)) { throw "app still in user PATH: $path" }
+
       - uses: actions/upload-artifact@v4
         if: always() && runner.os == 'Windows'
         with:

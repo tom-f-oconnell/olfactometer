@@ -18,4 +18,8 @@ if [ -t 0 ] && ! getent group dialout | grep -q "\b$(id -un)\b"; then
 fi
 
 "$DEST/Olfactometer" --create-shortcut
+# Offers to use this app's command line tools instead of another install's, if found.
+if [ -t 0 ]; then
+    "$DEST/Olfactometer" --cli-tools ask
+fi
 echo "Installed. Open Olfactometer from the desktop icon or the applications menu."
