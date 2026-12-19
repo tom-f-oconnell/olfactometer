@@ -11,7 +11,7 @@ from os.path import split
 import warnings
 
 from olfactometer import (main, olf, config_io, util, upload, line_pressure,
-    match_orifices, _DEBUG
+    match_orifices, second_controller, board_setup, _DEBUG
 )
 from olfactometer.generators import common
 from olfactometer.upload import main as upload_main
@@ -623,8 +623,14 @@ def upload_cli():
         help='make arduino-cli compilation verbose'
     )
     _add_driver_board_args(parser)
+    parser.add_argument('--second', choices=second_controller.SKETCHES + ('none',),
+        help="driver board only: firmware for its second controller (port B). by "
+        "default, whichever of the selector's or the stage's is on it is updated, if "
+        "not current. 'none' leaves it alone"
+    )
 
     kwargs = util.parse_args(parser)
+    second = kwargs.pop('second')
     kwargs['use_symlinks'] = not kwargs.pop('no_symlink', False)
 
     if not (kwargs.pop('compile') or kwargs['dry_run'] or kwargs['show_properties'] or
@@ -634,9 +640,62 @@ def upload_cli():
         upload.upload_firmware(port, fqbn, driver_board=kwargs['driver_board'],
             verbose=kwargs['verbose']
         )
-        return
+    else:
+        upload_main(**kwargs)
 
-    upload_main(**kwargs)
+    _upload_second(kwargs['port'], second, kwargs['verbose'])
+
+
+def _upload_second(port, second, verbose=False):
+    """Updates (or replaces, with `second`) the firmware of a driver board's second
+    controller, if `port` (or the only board found, if None) is a driver board.
+    """
+    if second == 'none':
+        return
+    if port is None:
+        ports = upload.driver_board_ports()
+        port = ports[0] if len(ports) == 1 else None
+    port_b = None if port is None else upload.driver_board_port(port, 1)
+    if port_b is None:
+        if second is not None:
+            raise SystemExit('--second: no driver board found (by its serial number)')
+        return
+    second_controller.ensure_firmware(port_b, second, verbose=verbose)
+
+
+def setup_board_cli():
+    """Sets up a new mixing-olfactometer driver board: USB settings, bootloaders, and
+    the firmware of both controllers, skipping any step already done.
+    """
+    parser = argparse.ArgumentParser(description=setup_board_cli.__doc__)
+    parser.add_argument('-n', '--number', type=int, help="the board's number, for its "
+        'serial number (OLF and 4 digits). asked for if needed'
+    )
+    parser.add_argument('--second', choices=second_controller.SKETCHES + ('none',),
+        help='firmware for the second controller (asked for if not given)'
+    )
+    parser.add_argument('--programmer', help='port of the Arduino (Uno, Nano or Mega) '
+        'to burn the bootloaders with, if needed. found if it is the only one'
+    )
+    parser.add_argument('--programmer-board', choices=('uno', 'nano', 'mega'),
+        help='which board the programmer is (only needed for a Nano, or a clone)'
+    )
+    parser.add_argument('--skip-bootloaders', action='store_true',
+        help='do not check for (or burn) the bootloaders'
+    )
+    parser.add_argument('--force-bootloaders', action='store_true',
+        help='burn the bootloaders even if they answer'
+    )
+    parser.add_argument('-v', '--verbose', action='store_true')
+    args = parser.parse_args()
+
+    board_setup.setup_board(number=args.number, second=args.second,
+        programmer_port=args.programmer,
+        programmer_fqbn=None if args.programmer_board is None else
+            f'arduino:avr:{args.programmer_board}',
+        skip_bootloaders=args.skip_bootloaders,
+        force_bootloaders=args.force_bootloaders, verbose=args.verbose
+    )
 
 
 def print_config_time_cli():

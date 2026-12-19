@@ -200,7 +200,7 @@ def test_unsupported_board(tmp_path):
 
 
 def test_prebuilt_hex_uploads(tmp_path):
-    hexes = glob.glob(join(upload.PREBUILT_DIR, '*.hex'))
+    hexes = glob.glob(join(upload.PREBUILT_DIR, 'arduino_avr_mega*.hex'))
     if not hexes:
         pytest.skip('no prebuilt firmware')
     board = FakeBootloader('x', 0, flash=bytearray(b'\x00' * 64 * 1024))
@@ -365,13 +365,18 @@ def test_build_prebuilt_both_variants(monkeypatch, tmp_path):
         built.append(driver_board)
         open(hex_path, 'w').close()
 
+    def fake_build_sketch(sketch, fqbn, hex_path, verbose=False):
+        built.append(sketch)
+        open(hex_path, 'w').close()
+
     monkeypatch.setattr(upload, 'build_hex', fake_build)
+    monkeypatch.setattr(upload, 'build_sketch_hex', fake_build_sketch)
     old = [upload.prebuilt_hex_path('arduino:avr:mega', 'old', d) for d in (0, 1)]
     for path in old:
         open(path, 'w').close()
 
     written = upload.build_prebuilt()
-    assert built == [False, True] and len(written) == 2
+    assert built == [False, True, 'ArduinoISP', 'ArduinoISP'] and len(written) == 4
     assert sorted(os.listdir(tmp_path)) == sorted(os.path.basename(p) for p in written)
 
     assert upload.build_prebuilt() == []

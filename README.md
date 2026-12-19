@@ -273,6 +273,25 @@ Not covered:
   keeps flowing while its pressure falls.
 
 
+### Setting up a new driver board
+
+For a new [mixing-olfactometer](https://github.com/ejhonglab/mixing-olfactometer) driver
+board, plug in only its USB cable (and an Arduino Uno, Nano or Mega to program it with),
+switch off its 12-24 V supply, and run:
+```
+olf-setup-board
+```
+It writes the board's USB settings (its serial number, `OLF` and 4 digits; Linux, with
+`ftdi_eeprom` and your password; on Windows it says how with FT_PROG), burns both
+controllers' bootloaders through the Arduino (turning it into a programmer first, and
+saying how to wire each header), and uploads both controllers' firmware: the valves', and
+the pinch selector's or the septum stage's (`--second selector|stage`). Steps already
+done are skipped, so it can be run again. No `arduino-cli` is needed.
+
+After that, `olf-upload` also updates the second controller's firmware (`--second` to
+change which). `olf` itself never opens that controller's port, as that resets it.
+
+
 ### Supported microcontrollers
 
 Anything with an AVR microprocessor that is compatible with the Arduino IDE
@@ -442,6 +461,12 @@ CI builds both, and `olf` uploads the driver board's to any port it finds as a d
 board (by its serial number), and the other to the rest. `olf-upload --driver-board` /
 `--not-driver-board` overrides that. Until a board's serial number is written, it gets
 the plain Arduino's firmware.
+
+CI also builds ArduinoISP (`firmware/ArduinoISP/`, for `olf-setup-board` to turn an
+Arduino into a programmer). The bootloaders it burns are in `firmware/bootloaders/`. The
+second controller's firmware (selector / stage) is built by mixing-olfactometer's CI, and
+`scripts/update_mixing_firmware.py [<commit>]` copies it here and pins that commit
+(`firmware/prebuilt/mixing_olfactometer.json`), uploaded over STK500v1 (optiboot).
 
 The sketch can still be compiled and uploaded with `arduino-cli` or the Arduino IDE
 (`olf-upload -d -b <dir>` writes a sketch and libraries to `<dir>`). That firmware

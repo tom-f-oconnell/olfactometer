@@ -55,6 +55,7 @@ setup(
             'olf=olfactometer:main_cli',
 
             'olf-upload=olfactometer:upload_cli',
+            'olf-setup-board=olfactometer:setup_board_cli',
 
             'olf-retry=olfactometer:retry_last_attempted_cli',
             'olf-lastrun=olfactometer:get_last_attempted_cli',
@@ -83,6 +84,9 @@ setup(
             'firmware/olfactometer/*',
             # Built by CI (.github/workflows/firmware.yml)
             'firmware/prebuilt/*.hex',
+            # Pins the mixing-olfactometer commit of the selector / stage .hex files
+            'firmware/prebuilt/*.json',
+            'firmware/bootloaders/*.hex',
             'gui_assets/*',
 
             # nanopb doesn't seem to include a full fledged protoc generator, so

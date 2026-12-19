@@ -13,7 +13,8 @@ PACKAGE = join(SPECPATH, '..', 'olfactometer')
 # The same files as the package_data in setup.py (the firmware sources are needed to
 # check which firmware version is current).
 patterns = ['olf.proto', 'olf.options', 'firmware/olfactometer/*',
-    'firmware/prebuilt/*.hex', 'gui_assets/*', 'nanopb/*.h', 'nanopb/*.c',
+    'firmware/prebuilt/*.hex', 'firmware/prebuilt/*.json', 'firmware/bootloaders/*.hex',
+    'gui_assets/*', 'nanopb/*.h', 'nanopb/*.c',
     'nanopb-arduino/src/*.h', 'nanopb-arduino/src/*.cpp'
 ]
 datas = []

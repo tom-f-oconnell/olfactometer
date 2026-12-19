@@ -19,6 +19,7 @@ def list_boards_cli():
 COMMANDS = {
     'olf': cli_entry_points.main_cli,
     'olf-upload': cli_entry_points.upload_cli,
+    'olf-setup-board': cli_entry_points.setup_board_cli,
     'olf-retry': cli_entry_points.retry_last_attempted_cli,
     'olf-lastrun': cli_entry_points.get_last_attempted_cli,
     'olf-test-valves': cli_entry_points.valve_test_cli,

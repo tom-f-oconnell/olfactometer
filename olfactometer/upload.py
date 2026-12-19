@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 
 from subprocess import (Popen, DEVNULL, CalledProcessError, TimeoutExpired,
-    check_output
+    check_output, check_call
 )
 import os
 from os.path import join, split, splitext, exists, abspath, realpath, relpath
@@ -152,11 +152,13 @@ def is_driver_board_port(port):
     return any(_same_port(port, p) for p in driver_board_ports())
 
 
-def driver_board_ports(any_serial=False):
-    """Returns ports of each connected driver board's valve controller (its port A).
+def driver_board_chips(any_serial=False):
+    """Returns a dict of channel (0 to 3, for ports A to D) -> port, for each connected
+    driver board.
 
     Only FT4232H chips whose serial number starts with `DRIVER_BOARD_SERIAL_PREFIX`
     count, unless `any_serial=True`. Only USB descriptors are read: no port is opened.
+    Boards where it can not be told which port is which are left out, with a warning.
     """
     from serial.tools import list_ports
 
@@ -184,22 +186,42 @@ def driver_board_ports(any_serial=False):
 
         chips.setdefault(sn, []).append((p.device, channel))
 
-    first_channel_ports = []
+    out = []
     for sn, port_channels in chips.items():
-        first_channel_ports.extend(p for p, c in port_channels if c == 0)
+        known = {c: p for p, c in port_channels if c is not None}
+        if 0 in known:
+            out.append(known)
 
         # Without either of the above, the 4 ports are at least numbered / named in
         # order (COM ports on Windows, and the A-D suffix on macOS).
         unknown = [p for p, c in port_channels if c is None]
         if len(unknown) == 4:
-            first_channel_ports.append(min(unknown, key=_natural_key))
+            out.append(dict(enumerate(sorted(unknown, key=_natural_key))))
 
         elif len(unknown) > 0:
             warnings.warn('could not tell which of these FT4232H ports is port A of a '
                 f'driver board: {unknown}. pass -p/--port.'
             )
 
-    return first_channel_ports
+    return out
+
+
+def driver_board_ports(any_serial=False):
+    """Returns ports of each connected driver board's valve controller (its port A).
+
+    See `driver_board_chips`.
+    """
+    return [chip[0] for chip in driver_board_chips(any_serial=any_serial)]
+
+
+def driver_board_port(port_a, channel):
+    """Returns the port of `channel` (1 for port B, the selector controller) of the
+    driver board whose port A is `port_a`, or None if not found.
+    """
+    for chip in driver_board_chips():
+        if _same_port(chip[0], port_a):
+            return chip.get(channel)
+    return None
 
 
 # USB VID/PID -> FQBN, for genuine boards (from the Arduino AVR core's boards.txt), to
@@ -423,10 +445,50 @@ def firmware_version(fqbn, arduino_debug_prints=False, driver_board=False):
     return h.hexdigest()[:16]
 
 
-def prebuilt_hex_path(fqbn, version, driver_board=False):
+def prebuilt_hex_path(fqbn, version, driver_board=False, sketch=None):
+    """Returns path of prebuilt firmware: this package's (default), or `sketch` (e.g.
+    'ArduinoISP', under firmware/<sketch>/).
+    """
     # '_driver' before the '-', so the Mega's glob for old versions does not match these.
     name = _canonical_fqbn(fqbn).replace(':', '_') + ('_driver' if driver_board else '')
+    if sketch is not None:
+        name = f'{sketch.lower()}_{name}'
     return join(PREBUILT_DIR, f'{name}-{version}.hex')
+
+
+# Other sketches CI builds (see build_prebuilt), as (sketch, fqbn). ArduinoISP turns the
+# Arduino it runs on into a programmer, for `olf-setup-board` to burn bootloaders with.
+PREBUILT_SKETCHES = (('ArduinoISP', 'arduino:avr:uno'), ('ArduinoISP', 'arduino:avr:mega'))
+
+
+def sketch_version(sketch, fqbn):
+    """Returns str identifying a build of firmware/<sketch>/ from its current sources.
+    """
+    h = hashlib.sha256()
+    sketch_dir = join(THIS_PACKAGE_DIR, 'firmware', sketch)
+    for path in sorted(glob.glob(join(sketch_dir, '*'))):
+        with open(path, 'rb') as f:
+            content = f.read().replace(b'\r\n', b'\n')
+        h.update(split(path)[1].encode() + b'\0' + content + b'\0')
+    h.update(_canonical_fqbn(fqbn).encode())
+    return h.hexdigest()[:16]
+
+
+def build_sketch_hex(sketch, fqbn, hex_path, verbose=False):
+    """Compiles firmware/<sketch>/ for `fqbn` with arduino-cli, and saves its .hex.
+    """
+    with tempfile.TemporaryDirectory() as output_dir:
+        cmd = ['arduino-cli', 'compile', '-b', fqbn, '--output-dir', output_dir,
+            join(THIS_PACKAGE_DIR, 'firmware', sketch)
+        ] + (['-v'] if verbose else [])
+        print(' '.join(cmd))
+        check_call(cmd)
+        hexes = [f for f in glob.glob(join(output_dir, '*.hex'))
+            if 'with_bootloader' not in f
+        ]
+        assert len(hexes) == 1, hexes
+        os.makedirs(split(hex_path)[0], exist_ok=True)
+        shutil.copyfile(hexes[0], hex_path)
 
 
 def arduino_cli_available():
@@ -535,8 +597,9 @@ def build_hex(fqbn, hex_path, driver_board=False, verbose=False):
 
 
 def build_prebuilt(verbose=False):
-    """Builds a .hex for each of PREBUILT_VARIANTS, unless one for the current sources
-    already exists, and removes the old ones. Returns list of paths written.
+    """Builds a .hex for each of PREBUILT_VARIANTS and PREBUILT_SKETCHES, unless one for
+    the current sources already exists, and removes the old ones. Returns list of paths
+    written.
     """
     written = []
     for fqbn, driver_board in PREBUILT_VARIANTS:
@@ -549,6 +612,19 @@ def build_prebuilt(verbose=False):
 
         build_hex(fqbn, hex_path, driver_board=driver_board, verbose=verbose)
         for old in glob.glob(prebuilt_hex_path(fqbn, '*', driver_board)):
+            if old != hex_path:
+                os.remove(old)
+        print(f'Wrote {hex_path}')
+        written.append(hex_path)
+
+    for sketch, fqbn in PREBUILT_SKETCHES:
+        hex_path = prebuilt_hex_path(fqbn, sketch_version(sketch, fqbn), sketch=sketch)
+        if exists(hex_path):
+            print(f'{hex_path} is current')
+            continue
+
+        build_sketch_hex(sketch, fqbn, hex_path, verbose=verbose)
+        for old in glob.glob(prebuilt_hex_path(fqbn, '*', sketch=sketch)):
             if old != hex_path:
                 os.remove(old)
         print(f'Wrote {hex_path}')
