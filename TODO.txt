@@ -29,6 +29,10 @@
   - arduino script that detects which pins are high (connect pins 1:1) and
     reports
   - script that interprets DAQ signals to measure timing and check
+    - e.g. a test (formerly an empty stub at tests/test_firmware.py) that records the
+      scope pin and the olfactometer display pin with a LabJack (needs my LabJack
+      package factored out of the ROS package it's in), and checks the timing between
+      their onsets / offsets
 
 - add something to do all install steps on clone?
   + do i need to also clone that submodule? probably, right?
