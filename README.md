@@ -97,6 +97,10 @@ Flushes all valves with long, appropriately balanced, pulses:
 ```
 olf-flush
 ```
+`--at-once 5` opens five odor valves together. `--vacuum` also holds open the valve
+named by `vacuum_pin` in the hardware config with each group: on a
+[septum stage](https://github.com/ejhonglab/mixing-olfactometer/blob/main/septum_stage.md),
+the one that draws the wash rows to vacuum (valve output 24 of the driver board, pin 8).
 
 Runs a few pulses of the specified pin, balanced as appropriate:
 ```

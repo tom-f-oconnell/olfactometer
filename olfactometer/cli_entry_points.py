@@ -11,9 +11,10 @@ from os.path import split
 import warnings
 
 from olfactometer import (main, olf, config_io, util, upload, line_pressure,
-    match_orifices, second_controller, board_setup, _DEBUG
+    match_orifices, second_controller, board_setup, validation, _DEBUG
 )
 from olfactometer.generators import common
+from olfactometer.generators.common import vacuum_pin_key
 from olfactometer.upload import main as upload_main
 
 
@@ -313,6 +314,41 @@ def one_valve_cli():
     main(generated_config_dict, _skip_config_preprocess_check=True, **kwargs)
 
 
+def flush_pinlists(pins, n_repeats, pins2balances, at_once=1, vacuum_pin=None):
+    """Returns the pins to open at each trial of a flush.
+
+    Args:
+        pins: the odor valve pins, flushed in this order
+        n_repeats: how many times to open each group in a row
+        pins2balances: each pin's balance, as from `common.get_available_pins`
+        at_once: how many odor valves to open together
+        vacuum_pin: a valve held open with every group, such as the one that draws the
+            septum stage's wash rows to vacuum
+
+    Raises ValueError if a group would have more valves than the firmware can open
+    together.
+    """
+    if at_once < 1:
+        raise ValueError('--at-once must be at least 1')
+
+    groups = [list(pins[i:(i + at_once)]) for i in range(0, len(pins), at_once)]
+    # This does nothing in the single manifold case (where the firmware handles the
+    # balance itself).
+    groups = common.add_balance_pins(groups, pins2balances)
+    # Pins sharing a balance would otherwise list it more than once.
+    groups = [list(dict.fromkeys(g)) for g in groups]
+    if vacuum_pin is not None:
+        groups = [g + [vacuum_pin] for g in groups]
+
+    most = validation.max_count('PinGroup.pins')
+    too_many = max(len(g) for g in groups)
+    if too_many > most:
+        raise ValueError(f'{too_many} valves would open together (with balances and '
+            f'the vacuum valve), but the firmware can only open {most}: lower --at-once'
+        )
+    return [g for g in groups for _ in range(n_repeats)]
+
+
 def flush_cli():
     parser = util.argparse_run_args(config_path=False, wait_option=False)
 
@@ -325,12 +361,23 @@ def flush_cli():
     default_off_s = 0.2
     util.add_argparse_timing_args(parser, default_on_s, default_off_s)
 
+    parser.add_argument('--at-once', type=int, default=1, help='how many odor valves '
+        'to open together (default: %(default)s). Their flow controller has to supply '
+        'all of them'
+    )
+    parser.add_argument('--vacuum', action='store_true', help="also hold open the "
+        f"hardware config's {vacuum_pin_key} with each group (the septum stage's wash "
+        'rows), so the flush is drawn backwards to vacuum'
+    )
+
     kwargs = util.parse_args(parser)
 
     hardware_config = kwargs.pop('hardware_config')
     pulse_s = kwargs.pop('on_secs')
     post_pulse_s = kwargs.pop('off_secs')
     n_repeats = kwargs.pop('n_repeats')
+    at_once = kwargs.pop('at_once')
+    vacuum = kwargs.pop('vacuum')
 
     config_data = config_io.load_hardware_config(hardware_config)
 
@@ -339,6 +386,14 @@ def flush_cli():
     # stripping it from the output of `common.parse_common_settings`.
     available_valve_pins, pins2balances, single_manifold = \
         common.get_available_pins(config_data)
+
+    vacuum_pin = None
+    if vacuum:
+        vacuum_pin = common.get_vacuum_pin(config_data, available_valve_pins,
+            set(pins2balances.values())
+        )
+        if vacuum_pin is None:
+            raise ValueError(f'--vacuum needs {vacuum_pin_key} in the hardware config')
 
     timing_dict = {
         'pre_pulse_s': 0.0,
@@ -349,15 +404,10 @@ def flush_cli():
 
     generated_config_dict = common.parse_common_settings(config_data)
 
-    trial_pins = sorted(available_valve_pins)
-
-    pinlist_at_each_trial = [[p] for p in trial_pins for _ in range(n_repeats)]
-    del trial_pins
-
-    # This does nothing in single_manifold case.
-    pinlist_at_each_trial = common.add_balance_pins(
-        pinlist_at_each_trial, pins2balances
+    pinlist_at_each_trial = flush_pinlists(sorted(available_valve_pins), n_repeats,
+        pins2balances, at_once=at_once, vacuum_pin=vacuum_pin
     )
+
     if single_manifold:
         # Normally `common.get_available_pins` would set this, but doing
         # this (same as what it does) rather than calling it twice.

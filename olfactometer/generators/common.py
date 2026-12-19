@@ -80,16 +80,33 @@ two_manifold_specific_keys = ['group1_balance_pin', 'group2_balance_pin',
 ]
 timing_output_pin_key = 'timing_output_pin'
 recording_indicator_pin_key = 'recording_indicator_pin'
+# The valve that draws the septum stage's wash rows to vacuum (mixing-olfactometer's
+# septum_stage.md). Only `olf-flush --vacuum` opens it.
+vacuum_pin_key = 'vacuum_pin'
 
 # These keys should all be top-level in config that is intended to be
 # preprocessed.
 hardware_specific_keys = (
     single_manifold_specific_keys + two_manifold_specific_keys +
-    [timing_output_pin_key, recording_indicator_pin_key] + [pressure.sensor_pin_key, pressure.sensor_max_psi_key, delay.odor_delay_key] +
+    [timing_output_pin_key, recording_indicator_pin_key, vacuum_pin_key] + [pressure.sensor_pin_key, pressure.sensor_max_psi_key, delay.odor_delay_key] +
     [valve_current.check_key, valve_current.supply_volts_key,
         valve_current.valve_watts_key
     ]
 )
+
+def get_vacuum_pin(data, valve_pins, balance_pins) -> Optional[int]:
+    """Returns the hardware config's `vacuum_pin`, or None if it has none.
+
+    Raises ValueError if it is not a valid pin, or is also an odor or balance valve's.
+    """
+    pin = data.get(vacuum_pin_key)
+    if pin is None:
+        return None
+    validation.validate_pin(pin)
+    if pin in set(valve_pins) | set(balance_pins):
+        raise ValueError(f'{vacuum_pin_key} ({pin}) is also an odor or balance valve')
+    return pin
+
 
 def validate_nonvalve_pins(data,
     nonvalve_pin_keys=(timing_output_pin_key, recording_indicator_pin_key)):
