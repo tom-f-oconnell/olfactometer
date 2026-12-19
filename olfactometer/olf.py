@@ -655,12 +655,10 @@ def run(config, port=None, fqbn=None, do_upload=False, timeout_s=2.0,
             use_flow_controllers=mfc_id2flow_controller is not None
         )
 
-    current_monitor = None
-    if valve_current.ValveCurrentMonitor.is_enabled(config_dict):
-        balance = [settings.balance_pin] if settings.balance_pin else []
-        current_monitor = valve_current.ValveCurrentMonitor(config_dict,
-            [util.get_trial_pins(pin_sequence, i) + balance for i in range(n_trials)]
-        )
+    balance = [settings.balance_pin] if settings.balance_pin else []
+    current_monitor = valve_current.ValveCurrentMonitor(config_dict,
+        [util.get_trial_pins(pin_sequence, i) + balance for i in range(n_trials)]
+    )
 
     def handle_pressure(reading):
         if reading is None:
@@ -803,9 +801,8 @@ def run(config, port=None, fqbn=None, do_upload=False, timeout_s=2.0,
                         continue
 
                     # (only from firmware built for the driver board)
-                    if line.startswith(valve_current.LINE_PREFIX):
-                        if current_monitor is not None:
-                            current_monitor.add_line(line)
+                    if line.startswith(valve_current.PREFIXES):
+                        current_monitor.add_line(line)
                         continue
 
                     if (trace_recorder is not None and
@@ -838,8 +835,7 @@ def run(config, port=None, fqbn=None, do_upload=False, timeout_s=2.0,
         if pressure_monitor is not None:
             pressure_monitor.print_summary()
 
-        if current_monitor is not None:
-            current_monitor.print_summary()
+        current_monitor.print_summary()
 
         max_readline_s = max(readline_times)
         # Were all right around 0.1s last I measured

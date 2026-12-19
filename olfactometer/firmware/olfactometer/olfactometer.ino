@@ -143,8 +143,54 @@ uint8_t pressure_pin = 0;
 const uint8_t valve_current_pin = A2;
 // How long after valves switch on to read it (it follows the current within ~1 ms).
 const unsigned long CURRENT_SETTLE_US = 5000;
+// A sixth of the valves' supply.
+const uint8_t valve_supply_pin = A3;
+// High while the valve fuses' double current limit is on (12 V supply, or JP17 closed).
+const uint8_t double_limit_pin = A11;
+// A8 to A10 (PK0 to PK2) are low while the fuse of valve driver 1 to 3 limits the current
+// or is off. Latched by a pin change interrupt, to catch short faults.
+const uint8_t FUSE_FAULT_MASK = 0x07;
+volatile uint8_t fuse_faults = 0;
 
-uint8_t reserved_pins[] = {0, 1, valve_current_pin};
+ISR(PCINT2_vect) {
+    fuse_faults |= ~PINK & FUSE_FAULT_MASK;
+}
+
+// Returns bits of fuses that faulted since the last call (or are now), and clears them.
+uint8_t take_fuse_faults(bool include_now) {
+    noInterrupts();
+    uint8_t f = fuse_faults;
+    fuse_faults = 0;
+    interrupts();
+    if (include_now) {
+        f |= ~PINK & FUSE_FAULT_MASK;
+    }
+    return f;
+}
+
+// Prints "supply: <A3 reading> <1 if double limit on, else 0>", and starts latching
+// fuse faults (each fuse's fault output is also low for a moment as the supply comes on,
+// which is not counted).
+void start_supply_monitor() {
+    Serial.print("supply: ");
+    Serial.print(analogRead(valve_supply_pin));
+    Serial.print(" ");
+    Serial.println(digitalRead(double_limit_pin));
+
+    PCMSK2 |= FUSE_FAULT_MASK;
+    PCIFR = _BV(PCIF2);
+    fuse_faults = 0;
+    PCICR |= _BV(PCIE2);
+}
+
+void print_fuse_faults() {
+    Serial.print("fuses: ");
+    Serial.println(take_fuse_faults(true));
+}
+
+uint8_t reserved_pins[] = {0, 1, valve_current_pin, valve_supply_pin, A8, A9, A10,
+    double_limit_pin
+};
 #else
 uint8_t reserved_pins[] = {0, 1};
 #endif
@@ -352,20 +398,27 @@ void busy_wait_us_and_trace_pressure(unsigned long interval_us, uint16_t trial,
 uint16_t current_before = 0;
 
 // Waits until CURRENT_SETTLE_US after valves switched on, and prints
-// "current: <trial> <reading with valves off> <reading with them on>". Nothing if they
-// stay on for less than twice that.
+// "current: <trial> <reading with valves off> <reading with them on> <supply reading>
+// <bits of fuses that faulted since the last line, or now>". The reading with valves on
+// is -1 if they stay on for less than twice CURRENT_SETTLE_US (and then this does not
+// wait).
 void measure_valve_current(uint16_t trial, unsigned long on_us) {
-    if (on_us < 2 * CURRENT_SETTLE_US) {
-        return;
+    int16_t x = -1;
+    if (on_us >= 2 * CURRENT_SETTLE_US) {
+        while (micros() - last_change_us < CURRENT_SETTLE_US);
+        x = analogRead(valve_current_pin);
     }
-    while (micros() - last_change_us < CURRENT_SETTLE_US);
-    uint16_t x = analogRead(valve_current_pin);
+    uint16_t supply = analogRead(valve_supply_pin);
     Serial.print("current: ");
     Serial.print(trial);
     Serial.print(" ");
     Serial.print(current_before);
     Serial.print(" ");
-    Serial.println(x);
+    Serial.print(x);
+    Serial.print(" ");
+    Serial.print(supply);
+    Serial.print(" ");
+    Serial.println(take_fuse_faults(true));
 }
 #endif
 
@@ -449,6 +502,11 @@ void run_sequence() {
             busy_wait_us_and_measure_pressure(post_pulse_us, i + 1, false);
         }
     }
+
+    #ifdef DRIVER_BOARD
+    // (any faults after the last trial's line, or during a pressure trace)
+    print_fuse_faults();
+    #endif
 
     // recording_indicator_pin should not be a pin the bootloader drives (e.g. 13, the LED),
     // or resets would look like recording triggers.
@@ -594,6 +652,10 @@ void setup() {
         digitalWrite(recording_indicator_pin, LOW);
     }
 
+    #ifdef DRIVER_BOARD
+    start_supply_monitor();
+    #endif
+
     if (follow_hardware_timing) {
         pinMode(external_timing_pin, INPUT);
 
@@ -616,6 +678,12 @@ void loop() {
         Serial.println("ISR error!");
         software_reset();
     }
+    #ifdef DRIVER_BOARD
+    if (fuse_faults) {
+        Serial.print("fuses: ");
+        Serial.println(take_fuse_faults(false));
+    }
+    #endif
     if (last_isr_count < isr_count) {
         group = pin_seq.pin_groups[pin_seq_idx];
         if (isr_count % 2 == 1) {

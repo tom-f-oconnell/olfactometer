@@ -31,7 +31,7 @@ def run(trial_pins, rises, befores=None, config=None):
 
 
 def test_parse_line():
-    assert valve_current.parse_line('current: 3 2 25\r\n') == (2, 2, 25)
+    assert valve_current.parse_line('current: 3 2 25\r\n') == (2, 2, 25, None, None)
     assert valve_current.parse_line('current: 3 2\n') is None
 
 
@@ -96,12 +96,104 @@ def test_warns_once_per_pin_set():
 
 
 def test_disabled_and_settings():
-    assert ValveCurrentMonitor.is_enabled({})
-    assert not ValveCurrentMonitor.is_enabled(
-        {valve_current.config_key: {valve_current.check_key: False}}
+    m = ValveCurrentMonitor({valve_current.config_key: {valve_current.check_key: False}},
+        [[37]]
     )
+    m.add_line('current: 1 2 2 800 0\n')
+    assert m.results == {} and m.problems() == []
+
     generated = {}
     valve_current.add_settings({'balance_pin': 2}, generated)
     assert generated == {}
     valve_current.add_settings({valve_current.check_key: False}, generated)
     assert generated == {valve_current.config_key: {valve_current.check_key: False}}
+
+
+def counts(volts):
+    return round(volts / valve_current.VOLTS_PER_COUNT)
+
+
+def lines(m, *ls):
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        for line in ls:
+            m.add_line(line + '\n')
+    return m.problems()
+
+
+def test_parse_full_line():
+    r = valve_current.parse_line(f'current: 2 3 -1 {counts(24)} 5')
+    assert r.trial == 1 and r.after is None and r.fuse_faults == 5
+    assert abs(r.supply_volts - 24) < 0.1
+
+
+def test_no_supply_at_start():
+    m = ValveCurrentMonitor({}, [[37]])
+    [problem] = lines(m, f'supply: {counts(0.2)} 1', 'current: 1 2 2 6 0', 'fuses: 0')
+    assert 'F1' in problem and '0.2 V' in problem
+
+
+def test_supply_sets_valve_volts():
+    m = ValveCurrentMonitor({}, [[37]])
+    lines(m, f'supply: {counts(12)} 1')
+    assert m.valve_volts == 12
+    m = ValveCurrentMonitor({}, [[37]])
+    lines(m, f'supply: {counts(24.3)} 0')
+    assert m.valve_volts == 24
+
+    m = ValveCurrentMonitor({valve_current.config_key: {valve_current.supply_volts_key:
+        24}}, [[37]]
+    )
+    with pytest.warns(UserWarning, match='supply at 12.0 V, but valve_supply_volts'):
+        m.add_line(f'supply: {counts(12)} 1')
+    assert m.valve_volts == 24
+
+    m = ValveCurrentMonitor({}, [[37]])
+    with pytest.warns(UserWarning, match='not at their double limit'):
+        m.add_line(f'supply: {counts(12)} 0')
+
+
+def test_supply_sag():
+    m = ValveCurrentMonitor({}, [[37], [38]])
+    per = round(PER)
+    problems = lines(m, f'supply: {counts(24)} 0',
+        f'current: 1 2 {2 + per} {counts(24)} 0', f'current: 2 2 {2 + per} {counts(19)} 0'
+    )
+    assert problems == ['valve supply fell to 19.0 V (from 24.0 V at the start)']
+
+
+def test_fuse_trip_finds_pin():
+    m = ValveCurrentMonitor({}, [[37], [45], [46, 37], [46], [47]])
+    per = round(PER)
+    s = counts(24)
+    problems = lines(m, f'supply: {s} 0', f'current: 1 2 {2 + per} {s} 0',
+        f'current: 2 2 {2 + per} {s} 0', f'current: 3 2 2 {s} 2',
+        f'current: 4 2 2 {s} 2', f'current: 5 2 {2 + per} {s} 0', 'fuses: 0'
+    )
+    assert problems[0].startswith('fuse of valve driver 2 (outputs 9-16) limited the '
+        'current or switched off during 2 trial(s). all of them switched pin(s) 46'
+    )
+    # (pins 46 and 37 drew nothing in trial 3, but 37 drew current in trial 1)
+    assert problems[1:] == ['pins 46 never drew current: valve not plugged in, or coil '
+        'broken'
+    ]
+
+
+def test_unplugged_driver_without_fault():
+    m = ValveCurrentMonitor({}, [[37], [45], [46]])
+    per = round(PER)
+    s = counts(24)
+    [problem] = lines(m, f'supply: {s} 0', f'current: 1 2 {2 + per} {s} 0',
+        f'current: 2 2 2 {s} 0', f'current: 3 2 2 {s} 0'
+    )
+    assert 'driver 2' in problem and 'reported no fault' in problem
+
+
+def test_fuse_fault_outside_trial():
+    m = ValveCurrentMonitor({}, [[37]])
+    with pytest.warns(UserWarning, match='driver 3'):
+        m.add_line('fuses: 4\n')
+    [problem] = m.problems()
+    assert problem == ('fuse of valve driver 3 (outputs 17-24) limited the current or '
+        'switched off'
+    )
