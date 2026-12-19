@@ -5,6 +5,7 @@ Tests uploading over STK500v1 (to a fake optiboot), burning bootloaders through 
 ArduinoISP (with a fake chip behind it), and the driver board's second controller.
 """
 
+import os
 from os.path import join
 
 import pytest
@@ -320,8 +321,8 @@ def second(monkeypatch, tmp_path):
     )
 
     def fake_upload(port, path, **_):
-        uploads.append(path.rsplit('/', 1)[-1])
-        name = path.rsplit('/', 1)[-1]
+        name = os.path.basename(path)
+        uploads.append(name)
         FakeSecond.sketch, FakeSecond.src = name.split('-')[0], name.split('-')[1][:4]
 
     monkeypatch.setattr(stk500v1, 'upload', fake_upload)
