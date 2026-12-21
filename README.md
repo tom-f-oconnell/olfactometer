@@ -182,6 +182,11 @@ manifold instead of the pressures from flow controllers. It must output 0.5-4.5V
 
 1. Connect its supply to 5V and GND on the Arduino, and its output to an analog input
    (for the P51: red, black, and white, respectively).
+   The P51 cable also has:
+   - a thin clear vent tube, which lets the sensor compare to room pressure. Do not plumb
+     it to anything, but keep its end open: do not plug, kink, or cover it.
+   - possibly a green wire, cut flush with the cable. It is not in the datasheet. Leave it
+     unconnected, and not touching the other wires.
 2. Add to the hardware config:
    ```
    pressure_sensor_pin: A0
