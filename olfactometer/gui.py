@@ -393,9 +393,69 @@ class Dialog:
             callback()
 
 
+class Prompt:
+    """Window with a question from the running command (an 'ask' event, see
+    `status.ask`). Closing it stops the command.
+    """
+    def __init__(self, parent, title, event, on_answer, on_stop):
+        self.on_answer = on_answer
+        self.choices = event.get('choices')
+        default = event.get('default')
+
+        self.top = tk.Toplevel(parent)
+        self.top.title(title)
+        self.top.transient(parent)
+        self.top.resizable(False, False)
+        self.top.protocol('WM_DELETE_WINDOW', on_stop)
+        frame = ttk.Frame(self.top, padding=12)
+        frame.pack(fill='both', expand=True)
+        # (fixed width, as the wiring instructions have a table)
+        ttk.Label(frame, text=event['text'], font='TkFixedFont', justify='left',
+            wraplength=760).pack(anchor='w', pady=(0, 10)
+        )
+
+        self.var = tk.StringVar()
+        entry = None
+        if self.choices is not None:
+            # (the choice's index, so that none selected differs from an empty answer)
+            for i, (answer, label) in enumerate(self.choices):
+                ttk.Radiobutton(frame, text=label, value=str(i), variable=self.var
+                    ).pack(anchor='w', pady=1
+                )
+                if answer == default:
+                    self.var.set(str(i))
+        elif not event.get('confirm'):
+            self.var.set(default or '')
+            entry = ttk.Entry(frame, textvariable=self.var, width=30)
+            entry.pack(anchor='w')
+
+        row = ttk.Frame(frame)
+        row.pack(fill='x', pady=(12, 0))
+        self.button = ttk.Button(row, text='Continue', command=self.answer)
+        self.button.pack(side='right')
+        ttk.Button(row, text='Stop', command=on_stop).pack(side='right', padx=6)
+
+        if self.choices is not None and not self.var.get():
+            self.button['state'] = 'disabled'
+            self.var.trace_add('write', lambda *_: self.button.configure(state='normal'))
+        self.top.bind('<Return>', lambda _: self.button.invoke())
+        (entry or self.button).focus_set()
+
+    def answer(self):
+        answer = self.var.get()
+        if self.choices is not None:
+            answer = self.choices[int(answer)][0]
+        self.close()
+        self.on_answer(answer)
+
+    def close(self):
+        self.top.destroy()
+
+
 class App:
     def __init__(self, root):
         self.root = root
+        self.prompt = None
         self.runner = ProcessRunner()
         self.boards = dict()
         self.run_buttons = []
@@ -744,6 +804,13 @@ class App:
         )
         self.add_run_button(box, 'Firmware version', lambda: self.run_command(
             'olf-version-str', []), row=1, column=2
+        )
+        button = self.add_run_button(box, 'Set up driver board…', self.run_setup_board,
+            row=1, column=3, padx=6
+        )
+        Tooltip(button, 'For a new mixing-olfactometer driver board: writes its USB '
+            'settings, and the bootloaders and firmware of both controllers, asking '
+            'what it needs on the way.'
         )
 
         box = ttk.LabelFrame(tab, text='Info', padding=6)
@@ -1435,6 +1502,11 @@ class App:
         args = option_args([('-c', self.compile_var.get())])
         self.run_command('olf-upload', args, label='Upload', needs_board=True)
 
+    def run_setup_board(self):
+        # (it finds the board itself, also one with no serial number yet)
+        self.run_command('olf-setup-board', [], label='Board setup')
+        self.refresh_boards_after = True
+
     # Status -----------------------------------------------------------------------
 
     def begin_step(self, timeout_s=None):
@@ -1470,7 +1542,7 @@ class App:
         if kind == 'step':
             self.state_var.set(f"{self.running_label}: {event['text']}")
             self.begin_step(event.get('timeout_s'))
-        elif kind in ('run', 'waiting', 'started', 'finished'):
+        elif kind in ('run', 'waiting', 'started', 'finished', 'ask'):
             self.end_step()
 
         if kind == 'sequence':
@@ -1501,6 +1573,13 @@ class App:
             self.start_button.focus_set()
             self.root.bell()
 
+        elif kind == 'ask':
+            self.state_var.set(f'{self.running_label}: waiting for you (see its window)')
+            self.prompt = Prompt(self.root, self.running_label, event,
+                self.answer_prompt, self.stop_pressed
+            )
+            self.root.bell()
+
         elif kind == 'started':
             self.started_s = time.time()
             self.start_button['state'] = 'disabled'
@@ -1524,6 +1603,17 @@ class App:
             self.progress.stop()
             self.progress.configure(mode='determinate', value=1000)
 
+    def answer_prompt(self, answer):
+        self.prompt = None
+        self.state_var.set(f'{self.running_label}: continuing…')
+        self.begin_step()
+        self.runner.send(status.ANSWER_PREFIX + json.dumps(answer))
+
+    def close_prompt(self):
+        if self.prompt is not None:
+            self.prompt.close()
+            self.prompt = None
+
     def update_time(self):
         if not self.runner.running:
             return
@@ -1545,6 +1635,7 @@ class App:
             self.time_var.set(f'{format_duration(elapsed)} elapsed')
 
     def finished(self, returncode):
+        self.close_prompt()
         stopped = self.runner.stop_requested_s is not None
         if self.step_started_s is not None:
             self.end_step()
@@ -1597,6 +1688,7 @@ class App:
         if self.started_s is not None and not messagebox.askyesno(TITLE,
             'Stop now? The board is reset, which closes all valves.'):
             return
+        self.close_prompt()
         self.state_var.set(f'{self.running_label}: stopping…')
         self.runner.stop()
 

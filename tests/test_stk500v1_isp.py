@@ -10,8 +10,8 @@ from os.path import join
 
 import pytest
 
-from olfactometer import (board_setup, isp, second_controller, stk500v1, stk500v2,
-    upload
+from olfactometer import (board_setup, isp, second_controller, status, stk500v1,
+    stk500v2, upload
 )
 from olfactometer.stk500v2 import UploadError, parse_hex
 
@@ -381,6 +381,47 @@ def test_has_bootloader():
     assert not board_setup.has_bootloader('b', 'selector',
         _serial_cls=lambda *a, **k: FakeSTK500v1(*a, chip=chip, baud_ok=1, **k)
     )
+
+
+def test_find_programmer_in_terminal(monkeypatch):
+    board = {0: 'COM1', 1: 'COM2'}
+    ports = [['COM1', '', '', ''], ['COM9', 'USB Serial', '', '']]
+    monkeypatch.setattr(upload, 'known_usb_boards', lambda: [])
+    monkeypatch.setattr(upload, 'serial_ports', lambda: ports)
+    prompts = []
+    answers = ['', 'COM9', 'due', 'Nano']
+
+    def fake_input(prompt):
+        prompts.append(prompt)
+        return answers.pop(0)
+
+    monkeypatch.setattr('builtins.input', fake_input)
+    assert board_setup.find_programmer(board) == ('COM9', 'arduino:avr:nano')
+    assert 'COM9 (USB Serial)' in prompts[0] and 'COM1' not in prompts[0]
+    assert "not 'due'" in prompts[3]
+
+    monkeypatch.setattr(upload, 'known_usb_boards', lambda: [('COM7',
+        'arduino:avr:uno')]
+    )
+    assert board_setup.find_programmer(board) == ('COM7', 'arduino:avr:uno')
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='pkexec is only on Linux')
+@pytest.mark.parametrize('code, error', [(0, None), (1, 'exit status 1'),
+    (126, 'password window')]
+)
+def test_run_as_root_from_gui(monkeypatch, tmp_path, code, error):
+    pkexec = tmp_path / 'pkexec'
+    pkexec.write_text(f'#!/bin/sh\necho "$@" > {tmp_path}/args\nexit {code}\n')
+    pkexec.chmod(0o755)
+    monkeypatch.setenv('PATH', str(tmp_path), prepend=os.pathsep)
+    monkeypatch.setattr(status, 'ENABLED', True)
+    if error is None:
+        board_setup.run_as_root(['ftdi_eeprom', 'x'])
+    else:
+        with pytest.raises(Exception, match=error):
+            board_setup.run_as_root(['ftdi_eeprom', 'x'])
+    assert (tmp_path / 'args').read_text() == 'ftdi_eeprom x\n'
 
 
 def test_usb_settings_conf():

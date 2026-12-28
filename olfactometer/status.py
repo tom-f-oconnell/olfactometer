@@ -3,8 +3,8 @@ Status messages and commands between the GUI and the commands it runs.
 
 The GUI runs each command (e.g. `olf`) as a child process, with `GUI_CHILD_ENVVAR` set.
 The child then prints status events as JSON lines starting with `PREFIX` (which the GUI
-hides from its log), and reads commands ('start', 'copy', 'stop') from stdin, one per
-line, instead of keypresses.
+hides from its log), and reads commands ('start', 'copy', 'stop', 'answer <JSON>') from
+stdin, one per line, instead of keypresses.
 """
 
 import _thread
@@ -18,6 +18,7 @@ import time
 
 GUI_CHILD_ENVVAR = 'OLFACTOMETER_GUI_CHILD'
 PREFIX = '\x1eolf-status '
+ANSWER_PREFIX = 'answer '
 
 ENABLED = os.environ.get(GUI_CHILD_ENVVAR) == '1'
 
@@ -95,3 +96,24 @@ def wait_for_start(on_copy=None) -> None:
             return
         if command == 'copy' and on_copy is not None:
             on_copy()
+
+
+def ask(text, choices=None, default=None, confirm=False) -> str:
+    """Asks a question in a window of the GUI, and waits for the answer.
+
+    Args:
+        text: the question, or what to do before continuing (if `confirm`)
+        choices: list of (answer, label) to pick from. If None, the answer is typed in.
+        default: answer selected (or filled in) at first
+        confirm: only wait for the user to continue, with nothing to answer
+    """
+    start_command_reader()
+    emit('ask', text=text, choices=choices, default=default, confirm=confirm)
+    while True:
+        try:
+            command = _commands.get(timeout=0.2)
+        except queue.Empty:
+            continue
+
+        if command.startswith(ANSWER_PREFIX):
+            return json.loads(command[len(ANSWER_PREFIX):])
