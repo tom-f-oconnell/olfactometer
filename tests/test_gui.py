@@ -5,6 +5,7 @@ Tests the GUI's status protocol with commands run as its child processes (agains
 simulated board), and how it builds command arguments. No window is opened.
 """
 
+import json
 import os
 from os.path import dirname, join
 import queue
@@ -19,6 +20,7 @@ import yaml
 from olfactometer import status
 
 FAKE_CHILD = join(dirname(__file__), 'fake_board_child.py')
+FAKE_SETUP_CHILD = join(dirname(__file__), 'fake_setup_child.py')
 
 
 def write_config(tmp_path, post_pulse_us):
@@ -35,14 +37,12 @@ def write_config(tmp_path, post_pulse_us):
 
 
 class Child:
-    def __init__(self, tmp_path, config):
+    def __init__(self, tmp_path, argv):
         env = {**os.environ, status.GUI_CHILD_ENVVAR: '1',
             'OLFACTOMETER_NO_CLIPBOARD': '1', 'PYTHONUNBUFFERED': '1',
             'PYTHONIOENCODING': 'utf-8'
         }
-        port = 'COM99' if sys.platform == 'win32' else os.devnull
-        self.proc = subprocess.Popen([sys.executable, FAKE_CHILD, 'olf', str(config),
-            '-p', port, '-f', 'arduino:avr:mega'], cwd=tmp_path, env=env,
+        self.proc = subprocess.Popen([sys.executable] + argv, cwd=tmp_path, env=env,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             text=True, encoding='utf-8'
         )
@@ -76,13 +76,19 @@ class Child:
         self.proc.stdin.write(command + '\n')
         self.proc.stdin.flush()
 
+    def answer(self, answer):
+        """Waits for the next question, and answers it. Returns the question."""
+        event, _ = self.wait_for('ask')
+        self.send(status.ANSWER_PREFIX + json.dumps(answer))
+        return event
+
 
 @pytest.fixture
-def child(tmp_path):
+def children(tmp_path):
     children = []
 
-    def make(post_pulse_us):
-        c = Child(tmp_path, write_config(tmp_path, post_pulse_us))
+    def make(argv):
+        c = Child(tmp_path, argv)
         children.append(c)
         return c
 
@@ -90,6 +96,18 @@ def child(tmp_path):
     for c in children:
         if c.proc.poll() is None:
             c.proc.kill()
+
+
+@pytest.fixture
+def child(children, tmp_path):
+    def make(post_pulse_us):
+        config = write_config(tmp_path, post_pulse_us)
+        port = 'COM99' if sys.platform == 'win32' else os.devnull
+        return children([FAKE_CHILD, 'olf', str(config), '-p', port, '-f',
+            'arduino:avr:mega'
+        ])
+
+    return make
 
 
 def test_run_to_finish(child):
@@ -126,6 +144,44 @@ def test_stop_while_waiting(child):
     c.wait_for('waiting')
     c.send('stop')
     assert c.proc.wait(timeout=30) == 130
+
+
+def test_setup_board_questions(children):
+    c = children([FAKE_SETUP_CHILD, 'olf-setup-board'])
+    assert c.answer('')['confirm']
+
+    question = c.answer('one')
+    assert question['choices'] is None and not question['confirm']
+    assert 'from 0 to 9999' in c.answer('12')['text']
+
+    # (not the board's own ports)
+    assert [a for a, _ in c.answer('')['choices']] == ['COM9', '']
+    c.answer('COM9')
+    assert [a for a, _ in c.answer('nano')['choices']] == ['uno', 'nano', 'mega']
+
+    for header in ('ISP VALVES', 'ISP SELECTOR'):
+        question = c.answer('')
+        assert question['confirm'] and header in question['text']
+
+    question = c.answer('stage')
+    assert question['default'] == 'selector'
+    assert [a for a, _ in question['choices']] == ['selector', 'stage', 'none']
+
+    assert c.proc.wait(timeout=30) == 0
+    done = [x.strip() for x in c.output if x.startswith('fake ')]
+    assert done == ['fake root: ftdi_eeprom --device d:001/005',
+        'fake programmer: COM9 arduino:avr:nano', 'fake burned: valves',
+        'fake burned: selector', 'fake second: COM2 stage'
+    ]
+
+
+def test_setup_board_stop_at_question(children):
+    c = children([FAKE_SETUP_CHILD, 'olf-setup-board'])
+    c.answer('')
+    c.wait_for('ask')
+    c.send('stop')
+    assert c.proc.wait(timeout=30) == 130
+    assert not any(x.startswith('fake ') for x in c.output)
 
 
 def test_board_lines_without_carriage_returns(tmp_path):

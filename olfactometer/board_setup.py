@@ -19,15 +19,45 @@ from olfactometer.stk500v2 import UploadError
 
 
 FT4232H = '0403:6011'
+PROGRAMMER_KINDS = ('uno', 'nano', 'mega')
 
 
-def ask(prompt, default=None):
-    answer = input(prompt).strip()
-    return answer if answer else default
+def ask(question, hint='', choices=None, default=None, parse=str):
+    """Asks in the terminal, or in a window of the GUI if it runs this.
+
+    Args:
+        question: what to ask
+        hint: what can be typed, shown only in the terminal
+        choices: list of (answer, label) the GUI offers. If None, it has a text box.
+        default: the answer if none is given
+        parse: called with the answer. What it returns is returned, and the question is
+            asked again if it raises ValueError.
+    """
+    error = ''
+    while True:
+        if status.ENABLED:
+            answer = status.ask(error + question, choices, default).strip()
+        else:
+            answer = input(f'{error}{question}{hint}: ').strip()
+        try:
+            return parse(answer if answer else default or '')
+        except ValueError as err:
+            error = f'{err}\n\n'
 
 
-def wait_for_enter(msg='Press Enter when done, or Ctrl-C to stop. '):
-    input(msg)
+def wait_until_done(text, terminal_prompt='Press Enter when done, or Ctrl-C to stop. '):
+    """Shows what to do by hand, and waits until the user says it is done."""
+    print(text)
+    if status.ENABLED:
+        status.ask(text.strip('\n'), confirm=True)
+    else:
+        input(terminal_prompt)
+
+
+def parse_number(answer):
+    if not (answer.isascii() and answer.isdigit() and int(answer) <= 9999):
+        raise ValueError(f'The number must be from 0 to 9999, not {answer!r}.')
+    return int(answer)
 
 
 def unprogrammed_ft4232h_linux():
@@ -76,6 +106,40 @@ filename="{bin_path}"
 '''
 
 
+def run_as_root(argv):
+    """Runs a command as root, asking for the password in the terminal, or in a window
+    (with pkexec) if the GUI runs this.
+    """
+    if not status.ENABLED:
+        subprocess.check_call(['sudo'] + argv)
+        return
+
+    if shutil.which('pkexec') is None:
+        raise RuntimeError('pkexec is not installed, so the app can not ask for your '
+            'password. run olf-setup-board in a terminal instead'
+        )
+    # (stdin is where the GUI's commands arrive)
+    proc = subprocess.Popen(['pkexec'] + argv, stdin=subprocess.DEVNULL)
+    try:
+        while proc.poll() is None:
+            time.sleep(0.1)
+    except KeyboardInterrupt:
+        try:
+            proc.terminate()
+        except PermissionError:
+            # It already runs as root: let it finish, not stop halfway through writing.
+            pass
+        proc.wait()
+        raise
+
+    if proc.returncode in (126, 127):
+        raise RuntimeError(f'could not run {argv[0]} as root (was the password window '
+            'closed?). if no window asked for it, run olf-setup-board in a terminal'
+        )
+    if proc.returncode != 0:
+        raise subprocess.CalledProcessError(proc.returncode, argv)
+
+
 def write_usb_settings(number):
     """Writes the board's serial number (OLF and 4 digits) and RS-485 setting to its USB
     chip's settings memory, with ftdi_eeprom (Linux), as mixing-olfactometer's
@@ -100,10 +164,8 @@ def write_usb_settings(number):
         with open(conf, 'w') as f:
             f.write(usb_settings_conf(serial_number, join(tmp, 'board.bin')))
         # Root, to take the chip from the serial port driver while writing.
-        print('Writing it (asks for your password):')
-        subprocess.check_call(['sudo', 'ftdi_eeprom', '--device', f'd:{dev}',
-            '--flash-eeprom', conf
-        ])
+        status.step('Writing the USB settings (asks for your password)')
+        run_as_root(['ftdi_eeprom', '--device', f'd:{dev}', '--flash-eeprom', conf])
 
 
 FT_PROG_TEXT = '''
@@ -139,20 +201,20 @@ def usb_step(number=None):
         return board
 
     if not sys.platform.startswith('linux'):
-        print(FT_PROG_TEXT)
-        wait_for_enter()
+        wait_until_done(FT_PROG_TEXT)
+        status.step('Looking for the board', timeout_s=30)
         board = find_board(timeout_s=30)
         if board is None:
             raise RuntimeError('no driver board found by its serial number (OLF...)')
         return board
 
     if number is None:
-        answer = ask('Number of this board (its serial number will be OLF and 4 '
-            'digits, e.g. 1 for OLF0001): '
+        number = ask('Number of this board (its serial number will be OLF and 4 '
+            'digits, e.g. 1 for OLF0001)', parse=parse_number
         )
-        number = int(answer)
     write_usb_settings(number)
-    print('\nUnplug the board\'s USB cable and plug it back in.')
+    print()
+    status.step('Unplug the board\'s USB cable and plug it back in', timeout_s=60)
     board = find_board(timeout_s=60)
     if board is None:
         raise RuntimeError('no driver board found by its serial number after writing it')
@@ -186,30 +248,39 @@ def has_bootloader(port, which, _serial_cls=serial.Serial):
 def find_programmer(board, port=None, fqbn=None):
     """Returns (port, fqbn) of the Arduino to use as the programmer.
     """
-    board_ports = set(board.values())
-    if port is None:
-        candidates = [(p, f) for p, f in upload.known_usb_boards()
-            if not any(upload._same_port(p, b) for b in board_ports)
-        ]
+    def is_boards(port):
+        return any(upload._same_port(port, b) for b in board.values())
+
+    while port is None:
+        candidates = [(p, f) for p, f in upload.known_usb_boards() if not is_boards(p)]
         if len(candidates) == 1 and fqbn is None:
             port, fqbn = candidates[0]
             print(f'Using the {fqbn} on {port} as the programmer')
-        else:
-            print('\nConnect an Arduino Uno, Nano or Mega to use as the programmer '
-                '(anything on it is replaced).'
-            )
-            ports = [p for p in upload.serial_ports() if p not in board_ports]
-            print('Serial ports: ' + ', '.join(ports))
-            port = ask('Its port: ')
+            break
+
+        ports = [(p, f'{p} ({description})' if description else p)
+            for p, description, _, _ in upload.serial_ports() if not is_boards(p)
+        ]
+        # (no answer: looks again)
+        port = ask('Connect an Arduino Uno, Nano or Mega to use as the programmer '
+            '(anything on it is replaced). Which port is it on?',
+            hint=f' Serial ports: {", ".join(label for _, label in ports) or "none"}. '
+            'Its port, or Enter to look again',
+            choices=ports + [('', 'Not listed: look again')], default=''
+        ) or None
+
     if fqbn is None:
-        found = dict(upload.known_usb_boards())
-        fqbn = found.get(port)
-        if fqbn is None:
-            kind = ask('Is it an Uno, a Nano or a Mega? ', '').lower()
-            fqbn = {'uno': 'arduino:avr:uno', 'nano': 'arduino:avr:nano',
-                'mega': 'arduino:avr:mega'}.get(kind)
-            if fqbn is None:
-                raise ValueError(f'unknown programmer board {kind!r}')
+        fqbn = dict(upload.known_usb_boards()).get(port)
+    if fqbn is None:
+        def parse_kind(answer):
+            if answer.lower() not in PROGRAMMER_KINDS:
+                raise ValueError(f'Must be uno, nano or mega, not {answer!r}.')
+            return f'arduino:avr:{answer.lower()}'
+
+        fqbn = ask(f'Which board is the programmer on {port}?', hint=' uno, nano or mega',
+            choices=[(k, f'Arduino {k.title()}') for k in PROGRAMMER_KINDS],
+            parse=parse_kind
+        )
     return port, fqbn
 
 
@@ -230,8 +301,9 @@ def bootloader_step(board, programmer_port=None, programmer_fqbn=None, force=Fal
     port, fqbn = find_programmer(board, programmer_port, programmer_fqbn)
     with isp.open_programmer(port, fqbn, verbose=verbose) as ser:
         for which in todo:
-            print(isp.wiring_text(headers[which]))
-            wait_for_enter('Press Enter when it is connected, or Ctrl-C to stop. ')
+            wait_until_done(isp.wiring_text(headers[which]),
+                'Press Enter when it is connected, or Ctrl-C to stop. '
+            )
             isp.burn_bootloader(ser, expected=which, verbose=verbose)
     print('\nUnplug the programmer from the board.')
 
@@ -254,19 +326,42 @@ def firmware_step(board, second=None, verbose=False):
         found = second_controller.read_firmware(board[1])
         found = None if found is None else found.get('sketch')
         default = found if found in second_controller.SKETCHES else 'selector'
-        second = ask('Firmware for the second controller: selector (pinch selectors) '
-            f'or stage (septum stage) [{default}]: ', default
+
+        def parse_second(answer):
+            if answer not in second_controller.SKETCHES + ('none',):
+                raise ValueError(f'Must be selector, stage or none, not {answer!r}.')
+            return answer
+
+        second = ask('Firmware for the second controller',
+            hint=f': selector (pinch selectors), stage (septum stage) or none [{default}]',
+            choices=[('selector', 'Pinch selectors'), ('stage', 'Septum stage'),
+                ('none', 'Neither (leave what is on it)')
+            ], default=default, parse=parse_second
         )
     if second != 'none':
         second_controller.ensure_firmware(board[1], second, verbose=verbose)
 
 
+GUI_INTRO_TEXT = '''
+Sets up a mixing-olfactometer driver board: its USB settings, and the bootloaders and
+firmware of both controllers. Steps already done are skipped.
+
+1. Switch off the board's 12-24 V supply.
+2. Plug in the board's USB cable. Unplug any other driver boards and Arduinos.
+3. If its bootloaders are not burned yet (a new board), also plug in an Arduino Uno,
+   Nano or Mega to burn them with. Anything on that Arduino is replaced.
+'''
+
+
 def setup_board(number=None, second=None, programmer_port=None, programmer_fqbn=None,
     skip_bootloaders=False, force_bootloaders=False, verbose=False):
-    print('Setting up a mixing-olfactometer driver board. Plug in only its USB cable '
-        '(and, if the bootloaders are not burned yet, the Arduino to program them '
-        'with).\n'
-    )
+    if status.ENABLED:
+        wait_until_done(GUI_INTRO_TEXT)
+    else:
+        print('Setting up a mixing-olfactometer driver board. Plug in only its USB '
+            'cable (and, if the bootloaders are not burned yet, the Arduino to program '
+            'them with).\n'
+        )
     board = usb_step(number)
     if not skip_bootloaders:
         bootloader_step(board, programmer_port, programmer_fqbn, force=force_bootloaders,

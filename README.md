@@ -297,6 +297,9 @@ saying how to wire each header), and uploads both controllers' firmware: the val
 the pinch selector's or the septum stage's (`--second selector|stage`). Steps already
 done are skipped, so it can be run again. No `arduino-cli` is needed.
 
+The app does the same with **Set up driver board…** (on **Firmware & info**), asking in
+windows. On Linux, it asks for your password with `pkexec`.
+
 After that, `olf-upload` also updates the second controller's firmware (`--second` to
 change which). `olf` itself never opens that controller's port, as that resets it.
 
